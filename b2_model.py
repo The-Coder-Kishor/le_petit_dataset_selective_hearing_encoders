@@ -16,6 +16,7 @@ import json
 import numpy as np
 import torch
 import torch.nn as nn
+from pathlib import Path
 from torch.utils.data import Dataset
 
 
@@ -35,7 +36,8 @@ class EEGDecoderDataset(Dataset):
 
     def __init__(self, aligned_dir: str, layer_idx: int = -1,
                  subject_list: list = None, split: str = "train",
-                 val_frac: float = 0.15, seed: int = 42):
+                 val_frac: float = 0.15, seed: int = 42,
+                 include_text: bool = False):
         """
         aligned_dir   : root of b2_transcript_aligner output
         layer_idx     : which LLM layer to use (-1 = last)
@@ -48,6 +50,7 @@ class EEGDecoderDataset(Dataset):
         root = Path(aligned_dir)
         subs = subject_list or sorted([d.name for d in root.iterdir()
                                        if d.is_dir() and d.name.startswith("sub-")])
+        self.include_text = include_text
 
         def _resolve_eeg_path(sub: str):
             candidates = [
@@ -130,6 +133,12 @@ class EEGDecoderDataset(Dataset):
         llm_all = np.concatenate(llm_list, axis=0)
         lab_all = np.concatenate(lab_list, axis=0)
 
+        self.segment_texts = _load_segment_texts(root)
+        if self.include_text and self.segment_texts is None:
+            raise RuntimeError(
+                f"include_text=True requires segments.json next to {aligned_dir} so EEG windows can be mapped to transcript text."
+            )
+
         # Train / val / test split (deterministic)
         rng  = np.random.default_rng(seed)
         idx  = rng.permutation(len(eeg_all))
@@ -147,12 +156,40 @@ class EEGDecoderDataset(Dataset):
         self.eeg = torch.from_numpy(eeg_all[sel])
         self.llm = torch.from_numpy(llm_all[sel])
         self.lab = torch.from_numpy(lab_all[sel])
+        self.text = None
+        if self.include_text:
+            self.text = [
+                self.segment_texts[int(i)] if 0 <= int(i) < len(self.segment_texts) else ""
+                for i in self.lab.tolist()
+            ]
 
     def __len__(self):
         return len(self.lab)
 
     def __getitem__(self, i):
+        if self.include_text:
+            return self.eeg[i], self.llm[i], self.lab[i], self.text[i]
         return self.eeg[i], self.llm[i], self.lab[i]
+
+
+def _load_segment_texts(aligned_dir: Path) -> list[str] | None:
+    candidates = [
+        aligned_dir / "segments.json",
+        aligned_dir.parent / "segments.json",
+        aligned_dir.parent.parent / "segments.json",
+    ]
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                segments = json.load(f)
+        except Exception:
+            continue
+        texts = [str(seg.get("text", "")).strip() for seg in segments if isinstance(seg, dict)]
+        if texts:
+            return texts
+    return None
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -182,6 +219,75 @@ class EEGProjector(nn.Module):
     def forward(self, eeg):
         """eeg: (B, D_eeg)  →  proj: (B, D_llm)"""
         return self.net(eeg)
+
+
+class EEGPrefixDecoder(nn.Module):
+    """Map EEG features to a learned prefix embedding for a causal LM."""
+
+    def __init__(self, eeg_dim: int, lm_hidden_dim: int,
+                 prefix_len: int = 8, hidden_dim: int = 512,
+                 n_layers: int = 3, dropout: float = 0.1):
+        super().__init__()
+        self.prefix_len = prefix_len
+        self.lm_hidden_dim = lm_hidden_dim
+        dims = [eeg_dim] + [hidden_dim] * (n_layers - 1) + [prefix_len * lm_hidden_dim]
+        layers = []
+        for i in range(len(dims) - 1):
+            layers.append(nn.Linear(dims[i], dims[i + 1]))
+            if i < len(dims) - 2:
+                layers.append(nn.LayerNorm(dims[i + 1]))
+                layers.append(nn.GELU())
+                layers.append(nn.Dropout(dropout))
+        self.net = nn.Sequential(*layers)
+
+    def forward(self, eeg: torch.Tensor) -> torch.Tensor:
+        prefix = self.net(eeg)
+        return prefix.view(eeg.shape[0], self.prefix_len, self.lm_hidden_dim)
+
+
+def get_lm_hidden_size(model) -> int:
+    cfg = getattr(model, "config", None)
+    if cfg is not None:
+        for attr in ("hidden_size", "n_embd", "dim", "d_model"):
+            value = getattr(cfg, attr, None)
+            if isinstance(value, int) and value > 0:
+                return value
+    embeddings = model.get_input_embeddings()
+    if embeddings is not None and getattr(embeddings, "embedding_dim", None):
+        return int(embeddings.embedding_dim)
+    raise RuntimeError("Could not infer language-model hidden size.")
+
+
+def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
+                    texts: list[str], pad_token_id: int | None = None) -> torch.Tensor:
+    enc = tokenizer(
+        texts,
+        padding=True,
+        truncation=True,
+        return_tensors="pt",
+    )
+    input_ids = enc["input_ids"].to(eeg_prefix.device)
+    attention_mask = enc["attention_mask"].to(eeg_prefix.device)
+    token_embeds = model.get_input_embeddings()(input_ids)
+
+    prefix_mask = torch.ones(
+        (eeg_prefix.shape[0], eeg_prefix.shape[1]),
+        device=eeg_prefix.device,
+        dtype=attention_mask.dtype,
+    )
+    inputs_embeds = torch.cat([eeg_prefix, token_embeds], dim=1)
+    full_attention = torch.cat([prefix_mask, attention_mask], dim=1)
+
+    labels = input_ids.clone()
+    if pad_token_id is not None:
+        labels[labels == pad_token_id] = -100
+    labels = torch.cat([
+        torch.full((eeg_prefix.shape[0], eeg_prefix.shape[1]), -100, device=eeg_prefix.device, dtype=labels.dtype),
+        labels,
+    ], dim=1)
+
+    outputs = model(inputs_embeds=inputs_embeds, attention_mask=full_attention, labels=labels)
+    return outputs.loss
 
 
 # ═══════════════════════════════════════════════════════════════════════════

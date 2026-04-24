@@ -39,12 +39,12 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
-from transformers import AutoTokenizer, AutoModel, BitsAndBytesConfig
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
 from transformers.modeling_utils import PreTrainedModel
 from peft import LoraConfig, get_peft_model, TaskType, get_peft_model_state_dict, set_peft_model_state_dict
 from tqdm.auto import tqdm
 
-from b2_model import EEGDecoderDataset, EEGProjector, contrastive_loss, retrieval_metrics
+from b2_model import EEGDecoderDataset, EEGPrefixDecoder, decoder_lm_loss, get_lm_hidden_size
 
 
 def enable_llada_compat(model_name: str):
@@ -139,14 +139,13 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
     load_kwargs = dict(
         trust_remote_code=True,
         quantization_config=bnb_config,
-        dtype=torch.float16 if not use_qlora else None,
-        output_hidden_states=True,
+        torch_dtype=torch.float16 if not use_qlora else None,
     )
 
     try:
-        model = AutoModel.from_pretrained(
+        model = AutoModelForCausalLM.from_pretrained(
             model_name,
-            device_map="auto",
+            device_map="auto" if use_qlora else None,
             **load_kwargs,
         )
     except AttributeError as exc:
@@ -154,7 +153,7 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
             raise
         print("[WARN] Auto device-map failed for this model; retrying without accelerate sharding.")
         try:
-            model = AutoModel.from_pretrained(
+            model = AutoModelForCausalLM.from_pretrained(
                 model_name,
                 device_map=None,
                 low_cpu_mem_usage=True,
@@ -162,7 +161,7 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
             )
         except Exception:
             print("[WARN] Plain load also failed; retrying with the most conservative path.")
-            model = AutoModel.from_pretrained(
+            model = AutoModelForCausalLM.from_pretrained(
                 model_name,
                 device_map=None,
                 low_cpu_mem_usage=False,
@@ -180,7 +179,7 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
         model.enable_input_require_grads()     # needed for gradient checkpointing + PEFT
 
     lora_cfg = LoraConfig(
-        task_type=TaskType.FEATURE_EXTRACTION,
+        task_type=TaskType.CAUSAL_LM,
         r=lora_rank,
         lora_alpha=lora_rank * 2,
         target_modules=target_modules,
@@ -192,14 +191,6 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
     return model
 
 
-def get_lm_hidden(model, input_ids, attention_mask) -> torch.Tensor:
-    """Mean-pool last hidden state from PEFT-wrapped model."""
-    out  = model(input_ids=input_ids, attention_mask=attention_mask)
-    hs   = out.hidden_states[-1]                  # (B, T, H)
-    mask = attention_mask.unsqueeze(-1).float()
-    return (hs * mask).sum(1) / mask.sum(1)       # (B, H)
-
-
 def train(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out    = Path(args.output_dir)
@@ -207,8 +198,8 @@ def train(args):
     use_qlora = str(args.use_qlora).lower() == "true"
 
     # ── Data ───────────────────────────────────────────────────────────────
-    train_ds = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="train")
-    val_ds   = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="val")
+    train_ds = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="train", include_text=True)
+    val_ds   = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="val", include_text=True)
     train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,  num_workers=2)
     val_dl   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False, num_workers=2)
     print(f"Train: {len(train_ds)}  |  Val: {len(val_ds)}")
@@ -222,15 +213,21 @@ def train(args):
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    # ── EEG projector ──────────────────────────────────────────────────────
-    proj = EEGProjector(args.eeg_dim, args.llm_dim,
-                         hidden_dim=args.hidden_dim).to(device)
+    # ── EEG prefix decoder ────────────────────────────────────────────────
+    hidden_size = get_lm_hidden_size(llm)
+    decoder = EEGPrefixDecoder(
+        eeg_dim=args.eeg_dim,
+        lm_hidden_dim=hidden_size,
+        prefix_len=args.prefix_len,
+        hidden_dim=args.hidden_dim,
+        n_layers=args.proj_layers,
+    ).to(device)
 
-    # Collect trainable params (LoRA + projector)
+    # Collect trainable params (LoRA + decoder)
     lora_params = [p for p in llm.parameters()    if p.requires_grad]
-    proj_params = [p for p in proj.parameters()   if p.requires_grad]
+    proj_params = [p for p in decoder.parameters() if p.requires_grad]
     print(f"LoRA params: {sum(p.numel() for p in lora_params):,}  "
-          f"| Proj params: {sum(p.numel() for p in proj_params):,}")
+          f"| Decoder params: {sum(p.numel() for p in proj_params):,}")
 
     opt = torch.optim.AdamW(
         [{"params": proj_params, "lr": args.lr_proj},
@@ -240,15 +237,8 @@ def train(args):
     sched  = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
     scaler = torch.cuda.amp.GradScaler()
 
-    gallery_llm, gallery_lab = [], []
-    for _, llm_emb, lab in tqdm(val_dl, total=len(val_dl), desc="Building val gallery", unit="batch"):
-        gallery_llm.append(llm_emb)
-        gallery_lab.append(lab)
-    all_llm = torch.cat(gallery_llm, dim=0).to(device)
-    all_lab = torch.cat(gallery_lab)
-
     history  = []
-    best_mrr = 0.0
+    best_val_loss = float("inf")
     start_epoch = 1
     ckpt_dir = out / "epoch_checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -256,32 +246,30 @@ def train(args):
     resume_path = _resolve_resume_path(args.resume_from, out)
     if resume_path is not None:
         ckpt = torch.load(resume_path, map_location=device)
-        proj.load_state_dict(ckpt["proj"])
+        decoder.load_state_dict(ckpt["decoder"])
         set_peft_model_state_dict(llm, ckpt["lora"])
         opt.load_state_dict(ckpt["opt"])
         sched.load_state_dict(ckpt["sched"])
         if "scaler" in ckpt:
             scaler.load_state_dict(ckpt["scaler"])
         history = ckpt.get("history", [])
-        best_mrr = float(ckpt.get("best_mrr", 0.0))
+        best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         print(f"Resumed from {resume_path} at epoch {start_epoch}")
 
     epoch_pbar = tqdm(range(start_epoch, args.epochs + 1), desc="Training epochs", unit="epoch")
     for epoch in epoch_pbar:
-        llm.train(); proj.train()
+        llm.train(); decoder.train()
         train_loss = 0.0
         opt.zero_grad()
 
         train_pbar = tqdm(train_dl, total=len(train_dl), desc=f"Epoch {epoch:03d} [train]", leave=False, unit="batch")
-        for step, (eeg, llm_emb_gt, _) in enumerate(train_pbar):
+        for step, (eeg, _, _, texts) in enumerate(train_pbar):
             eeg        = eeg.to(device)
-            llm_emb_gt = llm_emb_gt.to(device)
 
             with torch.cuda.amp.autocast():
-                proj_out = proj(eeg)
-                loss     = contrastive_loss(proj_out, llm_emb_gt,
-                                            temperature=args.temperature)
+                prefix = decoder(eeg)
+                loss     = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
                 loss     = loss / args.acc_steps
 
             scaler.scale(loss).backward()
@@ -300,35 +288,36 @@ def train(args):
         sched.step()
 
         # Val
-        llm.eval(); proj.eval()
-        val_projs = []
+        llm.eval(); decoder.eval()
+        val_losses = []
         with torch.no_grad():
             val_pbar = tqdm(val_dl, total=len(val_dl), desc=f"Epoch {epoch:03d} [val]", leave=False, unit="batch")
-            for eeg, _, _ in val_pbar:
-                val_projs.append(proj(eeg.to(device)))
-        val_projs = torch.cat(val_projs, dim=0)
-        metrics   = retrieval_metrics(val_projs, all_llm, all_lab.to(device))
+            for eeg, _, _, texts in val_pbar:
+                prefix = decoder(eeg.to(device))
+                val_loss = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
+                val_losses.append(float(val_loss.item()))
+
+        val_loss = float(sum(val_losses) / max(len(val_losses), 1))
+        ppl = float(np.exp(min(val_loss, 20.0)))
 
         row = {"epoch": epoch, "train_loss": round(train_loss, 4),
-               **{k: round(v, 4) for k, v in metrics.items()}}
+               "val_loss": round(val_loss, 4), "ppl": round(ppl, 4)}
         history.append(row)
-        epoch_pbar.set_postfix(loss=f"{train_loss:.4f}", mrr=f"{metrics.get('mrr', 0.0):.4f}", top5=f"{metrics.get('top5', 0.0):.4f}")
-        print(f"Ep {epoch:03d}  loss={train_loss:.4f}  " +
-              "  ".join(f"{k}={v:.3f}" for k, v in metrics.items()))
+        epoch_pbar.set_postfix(loss=f"{train_loss:.4f}", val_loss=f"{val_loss:.4f}", ppl=f"{ppl:.2f}")
+        print(f"Ep {epoch:03d}  train_loss={train_loss:.4f}  val_loss={val_loss:.4f}  ppl={ppl:.2f}")
 
-        if metrics["mrr"] > best_mrr:
-            best_mrr = metrics["mrr"]
-            # Save LoRA adapter + projector
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
             llm.save_pretrained(str(out / "lora_adapter"))
-            torch.save(proj.state_dict(), out / "best_projector.pt")
-            print(f"  ✓ saved best (MRR={best_mrr:.4f})")
+            torch.save({"decoder": decoder.state_dict(), "lora": get_peft_model_state_dict(llm)}, out / "best_model.pt")
+            print(f"  ✓ saved best (val_loss={best_val_loss:.4f})")
 
         if (epoch % args.save_every == 0) or (epoch == args.epochs):
             state = {
                 "epoch": epoch,
-                "best_mrr": best_mrr,
+                "best_val_loss": best_val_loss,
                 "history": history,
-                "proj": proj.state_dict(),
+                "decoder": decoder.state_dict(),
                 "lora": get_peft_model_state_dict(llm),
                 "opt": opt.state_dict(),
                 "sched": sched.state_dict(),
@@ -344,7 +333,7 @@ def train(args):
                    "model_tag": args.model_tag,
                    "lora_rank": args.lora_rank,
                    "args": vars(args), "history": history}, f, indent=2)
-    print(f"\nDone. Best MRR: {best_mrr:.4f}")
+    print(f"\nDone. Best val loss: {best_val_loss:.4f}")
 
 
 if __name__ == "__main__":
@@ -353,7 +342,6 @@ if __name__ == "__main__":
     parser.add_argument("--model_name",      default="Qwen/Qwen3-1.7B")
     parser.add_argument("--model_tag",       default="qwen3_1.7b")
     parser.add_argument("--eeg_dim",         type=int,   default=128)
-    parser.add_argument("--llm_dim",         type=int,   default=2048)
     parser.add_argument("--hidden_dim",      type=int,   default=512)
     parser.add_argument("--layer_idx",       type=int,   default=-1)
     parser.add_argument("--lora_rank",       type=int,   default=16)
@@ -365,7 +353,8 @@ if __name__ == "__main__":
     parser.add_argument("--epochs",          type=int,   default=30)
     parser.add_argument("--lr_proj",         type=float, default=1e-3)
     parser.add_argument("--lr_lora",         type=float, default=2e-4)
-    parser.add_argument("--temperature",     type=float, default=0.07)
+    parser.add_argument("--proj_layers",     type=int,   default=3)
+    parser.add_argument("--prefix_len",      type=int,   default=8)
     parser.add_argument("--output_dir",      default="checkpoints/LoRA/qwen3_1.7b")
     parser.add_argument("--resume_from",     default="none", help="none | latest | /path/to/checkpoint.pt")
     parser.add_argument("--save_every",      type=int, default=1)
