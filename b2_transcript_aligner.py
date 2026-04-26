@@ -188,6 +188,36 @@ def load_transcript(transcript_dir: Path, annotation_dir: Path | None = None) ->
             })
     return rows
 
+def load_transcripts_by_task(transcript_dir: Path) -> dict:
+    """
+    Scans directory and loads words, keyed by task name (e.g., 'single_m').
+    """
+    candidate_files = list(transcript_dir.glob("*.tsv")) + list(transcript_dir.glob("*.csv"))
+    transcripts = {}
+
+    for f in candidate_files:
+        # Clean name to match task_map: task-single_m_words -> single_m
+        task_name = f.stem.replace("task-", "").replace("_words", "").replace("_word_information", "")
+        
+        df = pd.read_csv(f, sep="\t" if f.suffix == ".tsv" else ",")
+        
+        # Standardize columns
+        df.columns = [c.strip().lower() for c in df.columns]
+        word_col = "word" if "word" in df.columns else "token"
+        onset_col = "onset" if "onset" in df.columns else "start"
+        
+        rows = []
+        for _, row in df.iterrows():
+            word = str(row.get(word_col, "")).strip()
+            if not word or pd.isna(row.get(onset_col)): continue
+            rows.append({
+                "word": word,
+                "onset": float(row[onset_col]),
+                "offset": float(row.get("offset", row.get("end", row[onset_col] + 0.1)))
+            })
+        transcripts[task_name] = rows
+        print(f"Loaded {len(rows)} words for task: {task_name}")
+    return transcripts
 
 def build_segments(words: list[dict], window_sec: float, step_sec: float) -> list[dict]:
     """
@@ -225,6 +255,41 @@ def build_segments(words: list[dict], window_sec: float, step_sec: float) -> lis
         step_pbar.close()
     return segments
 
+def build_segments_for_subject(sub_str, task_map, transcripts, window_sec=2.0, step_sec=0.5):
+    """
+    Creates segments specifically for one subject based on their run order.
+    """
+    if sub_str not in task_map:
+        return None
+    
+    sub_segments = []
+    global_seg_idx = 0
+    
+    # task_map[sub_str] looks like {"run-1": "single_m", ...}
+    for run_key, task_name in task_map[sub_str].items():
+        run_id = int(run_key.split("-")[1])
+        if task_name not in transcripts:
+            print(f"  [WARN] Task {task_name} not found for {sub_str} {run_key}")
+            continue
+            
+        words = transcripts[task_name]
+        max_t = words[-1]["offset"]
+        t = 0.0
+        
+        while t < max_t:
+            seg_words = [w["word"] for w in words if w["onset"] >= t and w["onset"] < t + window_sec]
+            text = " ".join(seg_words).strip()
+            if text:
+                sub_segments.append({
+                    "text": text,
+                    "onset": t,
+                    "run": run_id,
+                    "seg_idx": global_seg_idx
+                })
+                global_seg_idx += 1
+            t += step_sec
+            
+    return sub_segments
 
 def match_windows_to_segments(meta: pd.DataFrame, segments: list[dict]) -> np.ndarray:
     """For each EEG window (onset, run), find the closest segment index."""
@@ -457,36 +522,43 @@ def process_subject(sub_str, features_dir, segments, tok, model, layers, out_dir
 
 def main(args):
     features_dir = Path(args.features_dir)
-    out_root     = Path(args.output_dir)
-    layers       = [int(l) for l in args.layers]
-    device       = "cuda" if torch.cuda.is_available() else "cpu"
+    out_root = Path(args.output_dir)
+    layers = [int(l) for l in args.layers]
+    device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # Load transcript once
+    # 1. Load the task map (Table S2)
+    with open("task_map.json", "r") as f:
+        task_map = json.load(f)
+
+    # 2. Load all possible transcripts
     transcript_dir = Path(args.transcript_dir)
-    annotation_dir = Path(args.annotation_dir) if args.annotation_dir else None
-    words = load_transcript(transcript_dir, annotation_dir=annotation_dir)
-    if not words:
-        print("[WARN] No transcript words found. Using dummy segments.")
-    segments = build_segments(words, window_sec=2.0, step_sec=0.5)
-    seg_out = out_root / "segments.json"
-    seg_out.parent.mkdir(parents=True, exist_ok=True)
-    with open(seg_out, "w") as f:
-        json.dump(segments, f, ensure_ascii=False, indent=2)
-    print(f"Built {len(segments)} text segments.")
+    transcripts = load_transcripts_by_task(transcript_dir)
 
+    # 3. Load LLM
     tok, model = load_model(args.model_name, device, prefer_8bit=args.prefer_8bit)
     normalize_model_config(model)
     layers = resolve_layers(layers, model)
 
-    subjects = sorted([d.name for d in features_dir.iterdir()
-                       if d.is_dir() and d.name.startswith("sub-")])
+    subjects = sorted([d.name for d in features_dir.iterdir() if d.is_dir() and d.name.startswith("sub-")])
     if args.subjects:
         subjects = [s for s in subjects if s in args.subjects]
 
-    for sub in tqdm(subjects, total=len(subjects), desc="Subjects", unit="sub"):
-        out_dir = out_root / sub / args.model_tag
+    for sub in tqdm(subjects, desc="Aligning Subjects"):
+        # 4. Generate subject-specific segments based on their unique run order
+        sub_segments = build_segments_for_subject(sub, task_map, transcripts)
+        
+        if not sub_segments:
+            print(f"  [SKIP] No mapping or segments for {sub}")
+            continue
+
+        # Save segments.json per subject folder for traceability
+        sub_out_dir = out_root / sub / args.model_tag
+        sub_out_dir.mkdir(parents=True, exist_ok=True)
+        with open(sub_out_dir / "segments.json", "w") as f:
+            json.dump(sub_segments, f, indent=2)
+
         try:
-            process_subject(sub, features_dir, segments, tok, model, layers, out_dir,
+            process_subject(sub, args.features_dir, sub_segments, tok, model, layers, sub_out_dir,
                             skip_existing=args.skip_existing,
                             embed_batch_size=args.embed_batch_size)
         except Exception as e:
