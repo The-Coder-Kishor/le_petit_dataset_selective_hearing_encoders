@@ -50,7 +50,7 @@ def extract_features(raw: mne.io.Raw, n_pca: int):
     sfreq   = raw.info["sfreq"]
     win_s   = int(WINDOW_SEC * sfreq)
     step_s  = int(STEP_SEC   * sfreq)
-    data    = raw.get_data(picks="eeg")          # (C, T)
+    data    = raw.get_data(picks="eeg").squeeze()          # (C, T)
     n_ch, n_t = data.shape
     windows, onsets = [], []
 
