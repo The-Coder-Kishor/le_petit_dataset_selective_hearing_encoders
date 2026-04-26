@@ -88,7 +88,7 @@ def process_subject(sub_str: str, input_dir: Path, output_dir: Path, n_pca: int)
     sub_out = output_dir / sub_str
     sub_out.mkdir(parents=True, exist_ok=True)
 
-    fif_files = sorted((input_dir / sub_str).glob("*_cleaned_raw.fif"))
+    fif_files = sorted((input_dir / sub_str).glob("*.fif"))
     if not fif_files:
         print(f"  [WARN] No .fif found for {sub_str}, skipping.")
         return
