@@ -24,7 +24,7 @@ GPU_LLAMA=${GPU_LLAMA:-${GPU1:-1}}
 GPU_LLADA=${GPU_LLADA:-${GPU2:-2}}
 echo "Using GPUs: $GPU_QWEN (Qwen3) | $GPU_LLAMA (Llama) | $GPU_LLADA (LLaDA)"
 
-DATASET_ROOT="../le_petit_dataset/ds005345-download"
+DATASET_ROOT="./le_petit_dataset/ds005345-download"
 PREPROCESSED="preprocessed_data"
 FEATURES="features"
 ALIGNED="aligned"
@@ -142,7 +142,7 @@ if [ "$RESUME" = "1" ] && is_align_done "$QWEN_TAG"; then
     echo "  [SKIP] Qwen alignment already complete."
 else
     CUDA_VISIBLE_DEVICES=$GPU_QWEN python b2_transcript_aligner.py \
-        --features_dir $FEATURES --transcript_dir $DATASET_ROOT/stimuli \
+        --features_dir $FEATURES --transcript_dir $DATASET_ROOT/annotation \
         --model_name $QWEN_NAME --model_tag $QWEN_TAG \
         --output_dir $ALIGNED/$QWEN_TAG --layers $LAYERS \
         --subjects $VALID_SUBJECTS $ALIGN_RESUME_ARG 2>&1 | tee $LOGS/align_qwen.log &
@@ -153,7 +153,7 @@ if [ "$RESUME" = "1" ] && is_align_done "$LLAMA_TAG"; then
     echo "  [SKIP] Llama alignment already complete."
 else
     CUDA_VISIBLE_DEVICES=$GPU_LLAMA python b2_transcript_aligner.py \
-        --features_dir $FEATURES --transcript_dir $DATASET_ROOT/stimuli \
+        --features_dir $FEATURES --transcript_dir $DATASET_ROOT/annotation \
         --model_name $LLAMA_NAME --model_tag $LLAMA_TAG \
         --output_dir $ALIGNED/$LLAMA_TAG --layers $LAYERS \
         --subjects $VALID_SUBJECTS $ALIGN_RESUME_ARG 2>&1 | tee $LOGS/align_llama.log &
