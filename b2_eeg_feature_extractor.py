@@ -97,7 +97,7 @@ def process_subject(sub_str: str, input_dir: Path, output_dir: Path, n_pca: int)
     run_pbar = tqdm(list(enumerate(fif_files, start=1)), total=len(fif_files), desc=f"{sub_str} runs", unit="run")
     for run_idx, fif in run_pbar:
         print(f"  Loading run {run_idx}: {fif.name}")
-        raw = mne.io.read_raw_fif(fif, preload=True, verbose=False)
+        raw = mne.read_epochs(fif, preload=True, verbose=False)
         windows, embeddings, onsets = extract_features(raw, n_pca)
         all_windows.append(windows)
         all_emb.append(embeddings)
