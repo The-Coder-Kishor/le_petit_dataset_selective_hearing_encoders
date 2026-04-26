@@ -1,0 +1,158 @@
+{
+  "sub-01": {
+    "run-1": "single_m",
+    "run-2": "mixed_f",
+    "run-3": "mixed_m",
+    "run-4": "single_f"
+  },
+  "sub-02": {
+    "run-1": "single_m",
+    "run-2": "single_f",
+    "run-3": "mixed_f",
+    "run-4": "mixed_m"
+  },
+  "sub-03": {
+    "run-1": "single_f",
+    "run-2": "single_m",
+    "run-3": "mixed_f",
+    "run-4": "mixed_m"
+  },
+  "sub-04": {
+    "run-1": "mixed_f",
+    "run-2": "single_f",
+    "run-3": "mixed_m",
+    "run-4": "single_m"
+  },
+  "sub-05": {
+    "run-1": "mixed_m",
+    "run-2": "single_m",
+    "run-3": "single_f",
+    "run-4": "mixed_f"
+  },
+  "sub-06": {
+    "run-1": "mixed_m",
+    "run-2": "single_f",
+    "run-3": "mixed_f",
+    "run-4": "single_m"
+  },
+  "sub-07": {
+    "run-1": "single_m",
+    "run-2": "mixed_f",
+    "run-3": "mixed_m",
+    "run-4": "single_f"
+  },
+  "sub-08": {
+    "run-1": "single_f",
+    "run-2": "mixed_f",
+    "run-3": "single_m",
+    "run-4": "mixed_m"
+  },
+  "sub-09": {
+    "run-1": "single_m",
+    "run-2": "single_f",
+    "run-3": "mixed_f",
+    "run-4": "mixed_m"
+  },
+  "sub-10": {
+    "run-1": "single_m",
+    "run-2": "single_f",
+    "run-3": "mixed_m",
+    "run-4": "mixed_f"
+  },
+  "sub-11": {
+    "run-1": "mixed_m",
+    "run-2": "single_m",
+    "run-3": "mixed_f",
+    "run-4": "single_f"
+  },
+  "sub-12": {
+    "run-1": "mixed_m",
+    "run-2": "single_m",
+    "run-3": "mixed_f",
+    "run-4": "single_f"
+  },
+  "sub-13": {
+    "run-1": "mixed_m",
+    "run-2": "mixed_f",
+    "run-3": "single_m",
+    "run-4": "single_f"
+  },
+  "sub-14": {
+    "run-1": "mixed_f",
+    "run-2": "mixed_m",
+    "run-3": "single_f",
+    "run-4": "single_m"
+  },
+  "sub-15": {
+    "run-1": "single_m",
+    "run-2": "single_f",
+    "run-3": "mixed_m",
+    "run-4": "mixed_f"
+  },
+  "sub-16": {
+    "run-1": "single_f",
+    "run-2": "single_m",
+    "run-3": "mixed_f",
+    "run-4": "mixed_m"
+  },
+  "sub-17": {
+    "run-1": "mixed_f",
+    "run-2": "single_f",
+    "run-3": "mixed_m",
+    "run-4": "single_m"
+  },
+  "sub-18": {
+    "run-1": "single_f",
+    "run-2": "single_m",
+    "run-3": "mixed_m",
+    "run-4": "mixed_f"
+  },
+  "sub-19": {
+    "run-1": "mixed_f",
+    "run-2": "single_m",
+    "run-3": "mixed_m",
+    "run-4": "single_f"
+  },
+  "sub-20": {
+    "run-1": "single_m",
+    "run-2": "mixed_f",
+    "run-3": "single_f",
+    "run-4": "mixed_m"
+  },
+  "sub-21": {
+    "run-1": "single_f",
+    "run-2": "mixed_m",
+    "run-3": "mixed_f",
+    "run-4": "single_m"
+  },
+  "sub-22": {
+    "run-1": "mixed_f",
+    "run-2": "mixed_m",
+    "run-3": "single_f",
+    "run-4": "single_m"
+  },
+  "sub-23": {
+    "run-1": "mixed_f",
+    "run-2": "single_f",
+    "run-3": "single_m",
+    "run-4": "mixed_m"
+  },
+  "sub-24": {
+    "run-1": "mixed_m",
+    "run-2": "single_m",
+    "run-3": "single_f",
+    "run-4": "mixed_f"
+  },
+  "sub-25": {
+    "run-1": "mixed_m",
+    "run-2": "mixed_f",
+    "run-3": "single_f",
+    "run-4": "single_m"
+  },
+  "sub-26": {
+    "run-1": "mixed_f",
+    "run-2": "mixed_m",
+    "run-3": "single_f",
+    "run-4": "single_m"
+  }
+}
