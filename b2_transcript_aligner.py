@@ -197,7 +197,7 @@ def load_transcripts_by_task(transcript_dir: Path) -> dict:
 
     for f in candidate_files:
         # Clean name to match task_map: task-single_m_words -> single_m
-        task_name = f.stem.replace("task-", "").replace("_words", "").replace("_word_information", "")
+        task_name = f.stem.replace("task-", "")
         
         df = pd.read_csv(f, sep="\t" if f.suffix == ".tsv" else ",")
         
