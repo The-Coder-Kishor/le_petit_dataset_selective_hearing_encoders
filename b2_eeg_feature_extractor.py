@@ -103,7 +103,7 @@ def process_subject(sub_str: str, input_dir: Path, output_dir: Path, n_pca: int)
         all_emb.append(embeddings)
         meta = pd.DataFrame({
             "onset_sec": onsets,
-            "run":       run_idx,
+            "run":       [run_idx] * len(windows),
             "label_idx": -1    # filled by transcript aligner
         })
         all_meta.append(meta)

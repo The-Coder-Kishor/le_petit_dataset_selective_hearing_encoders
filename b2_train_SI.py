@@ -11,6 +11,12 @@ Usage:
         --model_tag qwen3_1.7b \
         --eeg_dim 128 \
         --output_dir checkpoints/SI/qwen3_1.7b
+
+VRAM: logits scale with batch × seq_len × vocab. For 11 GB cards (e.g. RTX 2080 Ti)
+use ``--batch_size`` 2--4, ``--max_seq_len`` 128--256, and ``--grad_accum_steps``
+to recover effective batch size. One process uses a single GPU (set
+``CUDA_VISIBLE_DEVICES``); this repo maps parallel jobs to GPUs 0--2 in
+``run_b2_pipeline.sh``, leaving GPU 3 free unless you override.
 """
 
 import os
@@ -25,6 +31,7 @@ from tqdm.auto import tqdm
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
 from b2_model import EEGDecoderDataset, EEGPrefixDecoder, decoder_lm_loss, get_lm_hidden_size
+from b2_llada_compat import enable_llada_compat
 
 
 def _resolve_resume_path(resume_from: str, out_dir: Path) -> Path | None:
@@ -42,25 +49,74 @@ def train(args):
     out    = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
+    # Perf knobs (safe no-ops on older GPUs).
+    if torch.cuda.is_available():
+        try:
+            torch.backends.cuda.matmul.allow_tf32 = True  # helps on Ampere+
+        except Exception:
+            pass
+        try:
+            torch.set_float32_matmul_precision("high")
+        except Exception:
+            pass
+
     # ── Data ───────────────────────────────────────────────────────────────
-    train_ds = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="train", include_text=True)
-    val_ds   = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="val", include_text=True)
-    train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,  num_workers=2)
-    val_dl   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False, num_workers=2)
+    subject_list = None
+    if getattr(args, "subjects", None):
+        subject_list = [s for s in str(args.subjects).split() if s.strip()]
+
+    train_ds = EEGDecoderDataset(
+        args.aligned_dir,
+        layer_idx=args.layer_idx,
+        subject_list=subject_list,
+        split="train",
+        include_text=True,
+    )
+    val_ds   = EEGDecoderDataset(
+        args.aligned_dir,
+        layer_idx=args.layer_idx,
+        subject_list=subject_list,
+        split="val",
+        include_text=True,
+    )
+    dl_kw = dict(
+        num_workers=int(args.num_workers),
+        pin_memory=bool(torch.cuda.is_available()),
+    )
+    if dl_kw["num_workers"] > 0:
+        dl_kw["persistent_workers"] = True
+        dl_kw["prefetch_factor"] = 2
+    train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,  **dl_kw)
+    val_dl   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False, **dl_kw)
     print(f"Train: {len(train_ds)}  |  Val: {len(val_ds)}")
 
     # ── Decoder LLM ────────────────────────────────────────────────────────
     print(f"Loading causal LM: {args.model_name}")
+    enable_llada_compat(args.model_name)
     tok = AutoTokenizer.from_pretrained(args.model_name, trust_remote_code=True)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-    llm = AutoModelForCausalLM.from_pretrained(args.model_name, trust_remote_code=True, torch_dtype=dtype)
+    if torch.cuda.is_available():
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    else:
+        dtype = torch.float32
+    load_kw = {"trust_remote_code": True, "torch_dtype": dtype}
+    try:
+        llm = AutoModelForCausalLM.from_pretrained(
+            args.model_name, attn_implementation="sdpa", **load_kw
+        )
+    except Exception as exc:
+        print(f"[WARN] sdpa load failed ({exc}); retrying default attention.")
+        llm = AutoModelForCausalLM.from_pretrained(args.model_name, **load_kw)
     if next(llm.parameters()).device.type != device.type:
         llm = llm.to(device)
     if hasattr(llm, "gradient_checkpointing_enable"):
-        llm.gradient_checkpointing_enable()
+        try:
+            llm.gradient_checkpointing_enable()
+        except ValueError as exc:
+            # Some remote architectures (e.g. LLaDA) expose the method but don't support it.
+            print(f"[WARN] Gradient checkpointing unavailable for {llm.__class__.__name__}: {exc}")
     if hasattr(llm, "config"):
         llm.config.use_cache = False
     for p in llm.parameters():
@@ -101,16 +157,27 @@ def train(args):
         # ── Train ──────────────────────────────────────────────────────────
         decoder.train()
         train_loss = 0.0
+        accum = max(1, int(args.grad_accum_steps))
+        opt.zero_grad(set_to_none=True)
         train_pbar = tqdm(train_dl, total=len(train_dl), desc=f"Epoch {epoch:03d} [train]", leave=False, unit="batch")
         for step, (eeg, _, _, texts) in enumerate(train_pbar, start=1):
             eeg = eeg.to(device)
             prefix = decoder(eeg)
-            loss = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
-            opt.zero_grad()
+            loss = decoder_lm_loss(
+                llm,
+                tok,
+                prefix,
+                list(texts),
+                pad_token_id=tok.pad_token_id,
+                max_length=args.max_seq_len,
+            )
+            loss = loss / accum
             loss.backward()
-            nn.utils.clip_grad_norm_(decoder.parameters(), 1.0)
-            opt.step()
-            train_loss += loss.item()
+            if step % accum == 0 or step == len(train_dl):
+                nn.utils.clip_grad_norm_(decoder.parameters(), 1.0)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+            train_loss += loss.item() * accum
             train_pbar.set_postfix(loss=f"{train_loss / step:.4f}", lr=f"{opt.param_groups[0]['lr']:.2e}")
         train_loss /= len(train_dl)
         sched.step()
@@ -124,7 +191,14 @@ def train(args):
             val_pbar = tqdm(val_dl, total=len(val_dl), desc=f"Epoch {epoch:03d} [val]", leave=False, unit="batch")
             for eeg, _, _, texts in val_pbar:
                 prefix = decoder(eeg.to(device))
-                val_loss = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
+                val_loss = decoder_lm_loss(
+                    llm,
+                    tok,
+                    prefix,
+                    list(texts),
+                    pad_token_id=tok.pad_token_id,
+                    max_length=args.max_seq_len,
+                )
                 val_losses.append(float(val_loss.item()))
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -172,7 +246,30 @@ if __name__ == "__main__":
     parser.add_argument("--proj_layers",  type=int,   default=3)
     parser.add_argument("--prefix_len",   type=int,   default=8)
     parser.add_argument("--layer_idx",    type=int,   default=-1)
-    parser.add_argument("--batch_size",   type=int,   default=64)
+    parser.add_argument(
+        "--subjects",
+        default="",
+        help='Optional space-separated subset, e.g. "sub-01 sub-02". Empty = all found under aligned_dir.',
+    )
+    parser.add_argument("--batch_size",   type=int,   default=4)
+    parser.add_argument(
+        "--num_workers",
+        type=int,
+        default=4,
+        help="DataLoader workers. Increase if CPU has headroom (common: 4-8).",
+    )
+    parser.add_argument(
+        "--grad_accum_steps",
+        type=int,
+        default=16,
+        help="Micro-batch gradient accumulation (effective batch ≈ batch_size * this).",
+    )
+    parser.add_argument(
+        "--max_seq_len",
+        type=int,
+        default=256,
+        help="Tokenizer truncation cap; lowers LM logits memory vs full model max length.",
+    )
     parser.add_argument("--epochs",       type=int,   default=50)
     parser.add_argument("--lr",           type=float, default=1e-3)
     parser.add_argument("--temperature",  type=float, default=0.07)

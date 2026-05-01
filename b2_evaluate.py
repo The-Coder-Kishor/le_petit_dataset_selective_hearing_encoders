@@ -6,6 +6,8 @@ Loads all history.json files from checkpoints/ and produces:
   - results_plot.png    (bar chart, top-k MRR)
 
 Also runs final test-set evaluation for a given checkpoint.
+Optionally aggregates generation-based text metrics from `text_eval_*.json`
+written by `b2_text_evaluate.py`.
 
 Usage:
     # Aggregate all training histories
@@ -66,6 +68,31 @@ def aggregate(checkpoints_dir: str):
     df.to_csv(out_csv, index=False)
     print(df.to_string(index=False))
     print(f"\nSaved → {out_csv}")
+
+    # Aggregate any available text-eval metrics (ROUGE/BLEU/...)
+    text_records = []
+    for text_file in sorted(root.rglob("text_eval_*.json")):
+        try:
+            with open(text_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception:
+            continue
+
+        metrics = data.get("metrics", {}) or {}
+        text_records.append({
+            "checkpoint": str(text_file.parent),
+            "model_name": data.get("model_name"),
+            "strategy": data.get("strategy"),
+            "split": data.get("split"),
+            "n": data.get("n"),
+            **{k: metrics.get(k) for k in sorted(metrics.keys())},
+        })
+
+    if text_records:
+        tdf = pd.DataFrame(text_records)
+        out_text_csv = root / "text_results_table.csv"
+        tdf.to_csv(out_text_csv, index=False)
+        print(f"\nSaved → {out_text_csv}")
 
     # Plot
     try:

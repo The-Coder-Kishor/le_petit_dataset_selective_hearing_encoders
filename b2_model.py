@@ -16,6 +16,7 @@ import json
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from pathlib import Path
 from torch.utils.data import Dataset
 
@@ -98,6 +99,7 @@ class EEGDecoderDataset(Dataset):
             return None, None, None
 
         eeg_list, llm_list, lab_list = [], [], []
+        text_list = []
 
         for sub in subs:
             eeg_path, llm_path, lab_path = _resolve_subject_paths(sub)
@@ -119,6 +121,19 @@ class EEGDecoderDataset(Dataset):
             valid = lab >= 0
             eeg, llm, lab = eeg[valid], llm[valid], lab[valid]
 
+            if self.include_text:
+                segment_texts = _load_segment_texts(root, llm_path=llm_path)
+                if segment_texts is None:
+                    raise RuntimeError(
+                        f"include_text=True requires segments.json for subject {sub}. "
+                        f"Expected it near {llm_path.parent} or at aligned root {root}."
+                    )
+                sub_text = [
+                    segment_texts[int(i)] if 0 <= int(i) < len(segment_texts) else ""
+                    for i in lab.tolist()
+                ]
+                text_list.append(np.array(sub_text, dtype=object))
+
             eeg_list.append(eeg)
             llm_list.append(llm)
             lab_list.append(lab)
@@ -132,12 +147,7 @@ class EEGDecoderDataset(Dataset):
         eeg_all = np.concatenate(eeg_list, axis=0)
         llm_all = np.concatenate(llm_list, axis=0)
         lab_all = np.concatenate(lab_list, axis=0)
-
-        self.segment_texts = _load_segment_texts(root)
-        if self.include_text and self.segment_texts is None:
-            raise RuntimeError(
-                f"include_text=True requires segments.json next to {aligned_dir} so EEG windows can be mapped to transcript text."
-            )
+        text_all = np.concatenate(text_list, axis=0) if self.include_text else None
 
         # Train / val / test split (deterministic)
         rng  = np.random.default_rng(seed)
@@ -158,10 +168,7 @@ class EEGDecoderDataset(Dataset):
         self.lab = torch.from_numpy(lab_all[sel])
         self.text = None
         if self.include_text:
-            self.text = [
-                self.segment_texts[int(i)] if 0 <= int(i) < len(self.segment_texts) else ""
-                for i in self.lab.tolist()
-            ]
+            self.text = [str(t) for t in text_all[sel].tolist()]
 
     def __len__(self):
         return len(self.lab)
@@ -172,13 +179,27 @@ class EEGDecoderDataset(Dataset):
         return self.eeg[i], self.llm[i], self.lab[i]
 
 
-def _load_segment_texts(aligned_dir: Path) -> list[str] | None:
-    candidates = [
+def _load_segment_texts(aligned_dir: Path, llm_path: Path | None = None) -> list[str] | None:
+    candidates = []
+    if llm_path is not None:
+        candidates.extend([
+            llm_path.parent / "segments.json",
+            llm_path.parent.parent / "segments.json",
+            llm_path.parent.parent.parent / "segments.json",
+        ])
+
+    candidates.extend([
         aligned_dir / "segments.json",
         aligned_dir.parent / "segments.json",
         aligned_dir.parent.parent / "segments.json",
-    ]
+    ])
+
+    seen = set()
     for path in candidates:
+        key = str(path.resolve()) if path.exists() else str(path)
+        if key in seen:
+            continue
+        seen.add(key)
         if not path.exists():
             continue
         try:
@@ -259,16 +280,23 @@ def get_lm_hidden_size(model) -> int:
 
 
 def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
-                    texts: list[str], pad_token_id: int | None = None) -> torch.Tensor:
-    enc = tokenizer(
-        texts,
-        padding=True,
-        truncation=True,
-        return_tensors="pt",
-    )
+                    texts: list[str], pad_token_id: int | None = None,
+                    max_length: int | None = None) -> torch.Tensor:
+    """Causal LM loss on [EEG prefix | text]. Peak VRAM scales with batch * seq_len * vocab_size."""
+    tok_kw: dict = {
+        "padding": True,
+        "truncation": True,
+        "return_tensors": "pt",
+    }
+    if max_length is not None:
+        tok_kw["max_length"] = max_length
+    enc = tokenizer(texts, **tok_kw)
     input_ids = enc["input_ids"].to(eeg_prefix.device)
     attention_mask = enc["attention_mask"].to(eeg_prefix.device)
     token_embeds = model.get_input_embeddings()(input_ids)
+
+    # Match prefix dtype/device to the LM embeddings (e.g. fp16 LM + fp32 prefix).
+    eeg_prefix = eeg_prefix.to(device=token_embeds.device, dtype=token_embeds.dtype)
 
     prefix_mask = torch.ones(
         (eeg_prefix.shape[0], eeg_prefix.shape[1]),
@@ -286,8 +314,31 @@ def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
         labels,
     ], dim=1)
 
-    outputs = model(inputs_embeds=inputs_embeds, attention_mask=full_attention, labels=labels)
-    return outputs.loss
+    # Many HF causal LMs return `loss` when `labels` is provided. Some remote
+    # wrappers (e.g. LLaDA) warn and return loss=None, so we fall back to a
+    # manual next-token cross entropy from logits.
+    outputs = model(
+        inputs_embeds=inputs_embeds,
+        attention_mask=full_attention,
+        labels=labels,
+        return_dict=True,
+    )
+    loss = getattr(outputs, "loss", None)
+    if loss is not None:
+        return loss
+
+    logits = getattr(outputs, "logits", None)
+    if logits is None:
+        raise RuntimeError("Model forward did not return `loss` or `logits`; cannot compute LM loss.")
+
+    # Shift for causal LM: predict token t+1 from position t.
+    shift_logits = logits[:, :-1, :].contiguous()
+    shift_labels = labels[:, 1:].contiguous()
+    return F.cross_entropy(
+        shift_logits.view(-1, shift_logits.size(-1)),
+        shift_labels.view(-1),
+        ignore_index=-100,
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════

@@ -143,11 +143,27 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
     )
 
     try:
-        model = AutoModelForCausalLM.from_pretrained(
-            model_name,
-            device_map="auto" if use_qlora else None,
-            **load_kwargs,
-        )
+        if use_qlora:
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name,
+                device_map="auto",
+                **load_kwargs,
+            )
+        else:
+            try:
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_name,
+                    attn_implementation="sdpa",
+                    device_map=None,
+                    **load_kwargs,
+                )
+            except Exception as exc:
+                print(f"[WARN] sdpa load failed ({exc}); default attention.")
+                model = AutoModelForCausalLM.from_pretrained(
+                    model_name,
+                    device_map=None,
+                    **load_kwargs,
+                )
     except AttributeError as exc:
         if "all_tied_weights_keys" not in str(exc):
             raise
@@ -198,10 +214,33 @@ def train(args):
     use_qlora = str(args.use_qlora).lower() == "true"
 
     # ── Data ───────────────────────────────────────────────────────────────
-    train_ds = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="train", include_text=True)
-    val_ds   = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="val", include_text=True)
-    train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,  num_workers=2)
-    val_dl   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False, num_workers=2)
+    subject_list = None
+    if getattr(args, "subjects", None):
+        subject_list = [s for s in str(args.subjects).split() if s.strip()]
+
+    train_ds = EEGDecoderDataset(
+        args.aligned_dir,
+        layer_idx=args.layer_idx,
+        subject_list=subject_list,
+        split="train",
+        include_text=True,
+    )
+    val_ds   = EEGDecoderDataset(
+        args.aligned_dir,
+        layer_idx=args.layer_idx,
+        subject_list=subject_list,
+        split="val",
+        include_text=True,
+    )
+    dl_kw = dict(
+        num_workers=int(args.num_workers),
+        pin_memory=bool(torch.cuda.is_available()),
+    )
+    if dl_kw["num_workers"] > 0:
+        dl_kw["persistent_workers"] = True
+        dl_kw["prefetch_factor"] = 2
+    train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,  **dl_kw)
+    val_dl   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False, **dl_kw)
     print(f"Train: {len(train_ds)}  |  Val: {len(val_ds)}")
 
     # ── LLM + LoRA ─────────────────────────────────────────────────────────
@@ -269,7 +308,14 @@ def train(args):
 
             with torch.cuda.amp.autocast():
                 prefix = decoder(eeg)
-                loss     = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
+                loss     = decoder_lm_loss(
+                    llm,
+                    tok,
+                    prefix,
+                    list(texts),
+                    pad_token_id=tok.pad_token_id,
+                    max_length=args.max_seq_len,
+                )
                 loss     = loss / args.acc_steps
 
             scaler.scale(loss).backward()
@@ -294,7 +340,14 @@ def train(args):
             val_pbar = tqdm(val_dl, total=len(val_dl), desc=f"Epoch {epoch:03d} [val]", leave=False, unit="batch")
             for eeg, _, _, texts in val_pbar:
                 prefix = decoder(eeg.to(device))
-                val_loss = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
+                val_loss = decoder_lm_loss(
+                    llm,
+                    tok,
+                    prefix,
+                    list(texts),
+                    pad_token_id=tok.pad_token_id,
+                    max_length=args.max_seq_len,
+                )
                 val_losses.append(float(val_loss.item()))
 
         val_loss = float(sum(val_losses) / max(len(val_losses), 1))
@@ -344,12 +397,29 @@ if __name__ == "__main__":
     parser.add_argument("--eeg_dim",         type=int,   default=128)
     parser.add_argument("--hidden_dim",      type=int,   default=512)
     parser.add_argument("--layer_idx",       type=int,   default=-1)
+    parser.add_argument(
+        "--subjects",
+        default="",
+        help='Optional space-separated subset, e.g. "sub-01 sub-02". Empty = all found under aligned_dir.',
+    )
     parser.add_argument("--lora_rank",       type=int,   default=16)
     # Common attention projection names across Qwen3/Llama/LLaDA
     parser.add_argument("--target_modules",  default="q_proj,k_proj,v_proj,o_proj")
     parser.add_argument("--use_qlora",       default="false")
-    parser.add_argument("--batch_size",      type=int,   default=8)
-    parser.add_argument("--acc_steps",       type=int,   default=4)
+    parser.add_argument("--batch_size",      type=int,   default=4)
+    parser.add_argument(
+        "--num_workers",
+        type=int,
+        default=4,
+        help="DataLoader workers. Increase if CPU has headroom (common: 4-8).",
+    )
+    parser.add_argument("--acc_steps",       type=int,   default=8)
+    parser.add_argument(
+        "--max_seq_len",
+        type=int,
+        default=256,
+        help="Tokenizer truncation for LM targets (lowers logits memory).",
+    )
     parser.add_argument("--epochs",          type=int,   default=30)
     parser.add_argument("--lr_proj",         type=float, default=1e-3)
     parser.add_argument("--lr_lora",         type=float, default=2e-4)

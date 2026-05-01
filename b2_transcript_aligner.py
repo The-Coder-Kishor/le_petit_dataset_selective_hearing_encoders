@@ -215,8 +215,28 @@ def load_transcripts_by_task(transcript_dir: Path) -> dict:
                 "onset": float(row[onset_col]),
                 "offset": float(row.get("offset", row.get("end", row[onset_col] + 0.1)))
             })
+        if not rows:
+            continue
+
+        # Heuristic: some tables store onset/offset in centiseconds (10 ms units).
+        # If max offset is ~60k for a ~600s clip, scale by 0.01 to convert to seconds.
+        max_off = float(max(r["offset"] for r in rows))
+        if max_off > 5_000:
+            for r in rows:
+                r["onset"] = float(r["onset"]) * 0.01
+                r["offset"] = float(r["offset"]) * 0.01
+
         transcripts[task_name] = rows
         print(f"Loaded {len(rows)} words for task: {task_name}")
+
+    # Backwards/alias support for multitalker conditions:
+    # Some derivatives label mixed conditions but only ship single-talker word timing tables.
+    if "single_male_word_information" in transcripts:
+        transcripts.setdefault("mixed_male_word_information", transcripts["single_male_word_information"])
+        transcripts.setdefault("mix_male_word_information", transcripts["single_male_word_information"])
+    if "single_female_word_information" in transcripts:
+        transcripts.setdefault("mixed_female_word_information", transcripts["single_female_word_information"])
+        transcripts.setdefault("mix_female_word_information", transcripts["single_female_word_information"])
     return transcripts
 
 def build_segments(words: list[dict], window_sec: float, step_sec: float) -> list[dict]:
@@ -255,7 +275,8 @@ def build_segments(words: list[dict], window_sec: float, step_sec: float) -> lis
         step_pbar.close()
     return segments
 
-def build_segments_for_subject(sub_str, task_map, transcripts, window_sec=2.0, step_sec=0.5):
+def build_segments_for_subject(sub_str, task_map, transcripts, runs: list[int] | None = None,
+                               window_sec=2.0, step_sec=0.5):
     """
     Creates segments specifically for one subject based on their run order.
     """
@@ -265,9 +286,29 @@ def build_segments_for_subject(sub_str, task_map, transcripts, window_sec=2.0, s
     sub_segments = []
     global_seg_idx = 0
     
-    # task_map[sub_str] looks like {"run-1": "single_m", ...}
-    for run_key, task_name in task_map[sub_str].items():
-        run_id = int(run_key.split("-")[1])
+    # If runs were provided, we can ensure we cover all EEG runs even if task_map is incomplete.
+    # Default assumption for 4-run experiments (per dataset README):
+    #   run-1 single male, run-2 single female, run-3 mixed male, run-4 mixed female
+    default_by_pos = ["single_male_word_information",
+                      "single_female_word_information",
+                      "mixed_male_word_information",
+                      "mixed_female_word_information"]
+
+    run_to_task: dict[int, str] = {}
+    for run_key, task_name in task_map.get(sub_str, {}).items():
+        try:
+            run_id = int(str(run_key).split("-")[1])
+        except Exception:
+            continue
+        run_to_task[run_id] = str(task_name)
+
+    if runs:
+        for pos, run_id in enumerate(sorted(set(int(r) for r in runs))):
+            if run_id not in run_to_task and pos < len(default_by_pos):
+                run_to_task[run_id] = default_by_pos[pos]
+
+    for run_id in sorted(run_to_task.keys()):
+        task_name = run_to_task[run_id]
         if task_name not in transcripts:
             print(f"  [WARN] Task {task_name} not found for {sub_str} {run_key}")
             continue
@@ -544,8 +585,14 @@ def main(args):
         subjects = [s for s in subjects if s in args.subjects]
 
     for sub in tqdm(subjects, desc="Aligning Subjects"):
+        # Read EEG run ids for this subject, to support mixed/multitalker defaults.
+        try:
+            meta = pd.read_csv(features_dir / sub / "window_meta.csv")
+            runs = sorted(set(int(r) for r in meta["run"].tolist()))
+        except Exception:
+            runs = None
         # 4. Generate subject-specific segments based on their unique run order
-        sub_segments = build_segments_for_subject(sub, task_map, transcripts)
+        sub_segments = build_segments_for_subject(sub, task_map, transcripts, runs=runs)
         
         if not sub_segments:
             print(f"  [SKIP] No mapping or segments for {sub}")

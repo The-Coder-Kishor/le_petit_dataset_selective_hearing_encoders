@@ -5,10 +5,10 @@ The EEG prefix decoder is trained jointly with the causal-LM backbone on
 transcript text targets, so the language model can adapt to the EEG
 conditioning task.
 
-On 2×V100 16 GB:
-  - Use float16 + gradient checkpointing
-  - Keep LLM ≤ 8B with full IT; larger → use LoRA script instead
-  - Effective batch via gradient accumulation (acc_steps=4 → eff_bs=32)
+Hardware notes:
+  - 2×V100 16 GB: float16 + checkpointing; acc_steps for effective batch.
+  - 4×RTX 2080 Ti (11 GB, Turing): prefer fp16 (no fast bf16); small micro-batch,
+    ``--max_seq_len`` 256, SDPA if available. Set ``CUDA_VISIBLE_DEVICES`` per job.
 
 Usage:
     python b2_train_IT.py \
@@ -114,10 +114,33 @@ def train(args):
     out.mkdir(parents=True, exist_ok=True)
 
     # ── Data ───────────────────────────────────────────────────────────────
-    train_ds = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="train", include_text=True)
-    val_ds = EEGDecoderDataset(args.aligned_dir, layer_idx=args.layer_idx, split="val", include_text=True)
-    train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=2, pin_memory=True)
-    val_dl = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=2)
+    subject_list = None
+    if getattr(args, "subjects", None):
+        subject_list = [s for s in str(args.subjects).split() if s.strip()]
+
+    train_ds = EEGDecoderDataset(
+        args.aligned_dir,
+        layer_idx=args.layer_idx,
+        subject_list=subject_list,
+        split="train",
+        include_text=True,
+    )
+    val_ds = EEGDecoderDataset(
+        args.aligned_dir,
+        layer_idx=args.layer_idx,
+        subject_list=subject_list,
+        split="val",
+        include_text=True,
+    )
+    dl_kw = dict(
+        num_workers=int(args.num_workers),
+        pin_memory=bool(torch.cuda.is_available()),
+    )
+    if dl_kw["num_workers"] > 0:
+        dl_kw["persistent_workers"] = True
+        dl_kw["prefetch_factor"] = 2
+    train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, **dl_kw)
+    val_dl = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, **dl_kw)
     print(f"Train: {len(train_ds)}  |  Val: {len(val_ds)}")
 
     # ── Causal LM ─────────────────────────────────────────────────────────
@@ -127,22 +150,29 @@ def train(args):
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    load_kwargs = dict(
-        trust_remote_code=True,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-    )
+    if torch.cuda.is_available():
+        lm_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    else:
+        lm_dtype = torch.float32
+    load_kwargs = dict(trust_remote_code=True, torch_dtype=lm_dtype)
     try:
-        llm = AutoModelForCausalLM.from_pretrained(args.model_name, **load_kwargs)
-    except AttributeError as exc:
-        if "all_tied_weights_keys" not in str(exc):
-            raise
-        print("[WARN] Initial load failed; retrying without accelerate sharding.")
         llm = AutoModelForCausalLM.from_pretrained(
-            args.model_name,
-            device_map=None,
-            low_cpu_mem_usage=True,
-            **load_kwargs,
+            args.model_name, attn_implementation="sdpa", **load_kwargs
         )
+    except Exception as exc:
+        print(f"[WARN] sdpa load failed ({exc}); retrying default attention.")
+        try:
+            llm = AutoModelForCausalLM.from_pretrained(args.model_name, **load_kwargs)
+        except AttributeError as exc2:
+            if "all_tied_weights_keys" not in str(exc2):
+                raise
+            print("[WARN] Initial load failed; retrying without accelerate sharding.")
+            llm = AutoModelForCausalLM.from_pretrained(
+                args.model_name,
+                device_map=None,
+                low_cpu_mem_usage=True,
+                **load_kwargs,
+            )
 
     if next(llm.parameters()).device.type != device.type:
         try:
@@ -207,7 +237,14 @@ def train(args):
 
             with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
                 prefix = decoder(eeg)
-                loss = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
+                loss = decoder_lm_loss(
+                    llm,
+                    tok,
+                    prefix,
+                    list(texts),
+                    pad_token_id=tok.pad_token_id,
+                    max_length=args.max_seq_len,
+                )
                 loss = loss / acc_steps
 
             scaler.scale(loss).backward()
@@ -235,7 +272,14 @@ def train(args):
             val_pbar = tqdm(val_dl, total=len(val_dl), desc=f"Epoch {epoch:03d} [val]", leave=False, unit="batch")
             for eeg, _, _, texts in val_pbar:
                 prefix = decoder(eeg.to(device))
-                val_loss = decoder_lm_loss(llm, tok, prefix, list(texts), pad_token_id=tok.pad_token_id)
+                val_loss = decoder_lm_loss(
+                    llm,
+                    tok,
+                    prefix,
+                    list(texts),
+                    pad_token_id=tok.pad_token_id,
+                    max_length=args.max_seq_len,
+                )
                 val_losses.append(float(val_loss.item()))
 
         val_loss = float(sum(val_losses) / max(len(val_losses), 1))
@@ -287,8 +331,25 @@ if __name__ == "__main__":
     parser.add_argument("--llm_dim", type=int, default=2048, help="Legacy compatibility; no longer used.")
     parser.add_argument("--hidden_dim", type=int, default=512)
     parser.add_argument("--layer_idx", type=int, default=-1)
-    parser.add_argument("--batch_size", type=int, default=8)
-    parser.add_argument("--acc_steps", type=int, default=4)
+    parser.add_argument(
+        "--subjects",
+        default="",
+        help='Optional space-separated subset, e.g. "sub-01 sub-02". Empty = all found under aligned_dir.',
+    )
+    parser.add_argument("--batch_size", type=int, default=4)
+    parser.add_argument(
+        "--num_workers",
+        type=int,
+        default=4,
+        help="DataLoader workers. Increase if CPU has headroom (common: 4-8).",
+    )
+    parser.add_argument("--acc_steps", type=int, default=8)
+    parser.add_argument(
+        "--max_seq_len",
+        type=int,
+        default=256,
+        help="Tokenizer truncation for LM targets (lowers logits memory).",
+    )
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--proj_layers", type=int, default=3)
