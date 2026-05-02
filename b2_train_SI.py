@@ -28,7 +28,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
 from tqdm.auto import tqdm
-from transformers import AutoTokenizer, AutoModelForCausalLM
+from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModel
 
 from b2_model import EEGDecoderDataset, EEGPrefixDecoder, decoder_lm_loss, get_lm_hidden_size
 from b2_llada_compat import enable_llada_compat
@@ -102,13 +102,27 @@ def train(args):
     else:
         dtype = torch.float32
     load_kw = {"trust_remote_code": True, "torch_dtype": dtype}
-    try:
-        llm = AutoModelForCausalLM.from_pretrained(
-            args.model_name, attn_implementation="sdpa", **load_kw
-        )
-    except Exception as exc:
-        print(f"[WARN] sdpa load failed ({exc}); retrying default attention.")
-        llm = AutoModelForCausalLM.from_pretrained(args.model_name, **load_kw)
+    llm = None
+    # Prefer a causal-LM wrapper when available, but fall back to AutoModel
+    # for diffusion-style LLaDA variants (e.g. LLaDA-MoE advertises AutoModel).
+    for loader in (AutoModelForCausalLM, AutoModel):
+        try:
+            try:
+                llm = loader.from_pretrained(args.model_name, attn_implementation="sdpa", **load_kw)
+            except Exception as exc_sdpa:
+                msg = str(exc_sdpa)
+                if "scaled_dot_product_attention" in msg or "attn_implementation" in msg:
+                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying eager attention.")
+                    llm = loader.from_pretrained(args.model_name, attn_implementation="eager", **load_kw)
+                else:
+                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying default attention.")
+                    llm = loader.from_pretrained(args.model_name, **load_kw)
+            break
+        except Exception as exc:
+            llm = None
+            last_exc = exc
+    if llm is None:
+        raise last_exc
     if next(llm.parameters()).device.type != device.type:
         llm = llm.to(device)
     if hasattr(llm, "gradient_checkpointing_enable"):

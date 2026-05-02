@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
-from transformers import AutoTokenizer, AutoModelForCausalLM
+from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModel
 from transformers.modeling_utils import PreTrainedModel
 from tqdm.auto import tqdm
 
@@ -155,24 +155,39 @@ def train(args):
     else:
         lm_dtype = torch.float32
     load_kwargs = dict(trust_remote_code=True, torch_dtype=lm_dtype)
-    try:
-        llm = AutoModelForCausalLM.from_pretrained(
-            args.model_name, attn_implementation="sdpa", **load_kwargs
-        )
-    except Exception as exc:
-        print(f"[WARN] sdpa load failed ({exc}); retrying default attention.")
+    llm = None
+    last_exc: Exception | None = None
+    for loader in (AutoModelForCausalLM, AutoModel):
         try:
-            llm = AutoModelForCausalLM.from_pretrained(args.model_name, **load_kwargs)
-        except AttributeError as exc2:
-            if "all_tied_weights_keys" not in str(exc2):
-                raise
+            try:
+                llm = loader.from_pretrained(args.model_name, attn_implementation="sdpa", **load_kwargs)
+            except Exception as exc_sdpa:
+                msg = str(exc_sdpa)
+                if "scaled_dot_product_attention" in msg or "attn_implementation" in msg:
+                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying eager attention.")
+                    llm = loader.from_pretrained(args.model_name, attn_implementation="eager", **load_kwargs)
+                else:
+                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying default attention.")
+                    llm = loader.from_pretrained(args.model_name, **load_kwargs)
+            break
+        except AttributeError as exc:
+            last_exc = exc
+            if "all_tied_weights_keys" not in str(exc):
+                continue
             print("[WARN] Initial load failed; retrying without accelerate sharding.")
-            llm = AutoModelForCausalLM.from_pretrained(
+            llm = loader.from_pretrained(
                 args.model_name,
                 device_map=None,
                 low_cpu_mem_usage=True,
                 **load_kwargs,
             )
+            break
+        except Exception as exc:
+            last_exc = exc
+            llm = None
+            continue
+    if llm is None:
+        raise last_exc if last_exc is not None else RuntimeError("Failed to load model.")
 
     if next(llm.parameters()).device.type != device.type:
         try:

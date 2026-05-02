@@ -39,7 +39,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
-from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
+from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModel, BitsAndBytesConfig
 from transformers.modeling_utils import PreTrainedModel
 from peft import LoraConfig, get_peft_model, TaskType, get_peft_model_state_dict, set_peft_model_state_dict
 from tqdm.auto import tqdm
@@ -142,47 +142,71 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
         torch_dtype=torch.float16 if not use_qlora else None,
     )
 
-    try:
-        if use_qlora:
-            model = AutoModelForCausalLM.from_pretrained(
-                model_name,
-                device_map="auto",
-                **load_kwargs,
-            )
-        else:
-            try:
-                model = AutoModelForCausalLM.from_pretrained(
-                    model_name,
-                    attn_implementation="sdpa",
-                    device_map=None,
-                    **load_kwargs,
-                )
-            except Exception as exc:
-                print(f"[WARN] sdpa load failed ({exc}); default attention.")
-                model = AutoModelForCausalLM.from_pretrained(
-                    model_name,
-                    device_map=None,
-                    **load_kwargs,
-                )
-    except AttributeError as exc:
-        if "all_tied_weights_keys" not in str(exc):
-            raise
-        print("[WARN] Auto device-map failed for this model; retrying without accelerate sharding.")
+    loaders = (AutoModelForCausalLM, AutoModel)
+    model = None
+    last_exc: Exception | None = None
+    for loader in loaders:
         try:
-            model = AutoModelForCausalLM.from_pretrained(
-                model_name,
-                device_map=None,
-                low_cpu_mem_usage=True,
-                **load_kwargs,
-            )
-        except Exception:
-            print("[WARN] Plain load also failed; retrying with the most conservative path.")
-            model = AutoModelForCausalLM.from_pretrained(
-                model_name,
-                device_map=None,
-                low_cpu_mem_usage=False,
-                **load_kwargs,
-            )
+            if use_qlora:
+                model = loader.from_pretrained(
+                    model_name,
+                    device_map="auto",
+                    **load_kwargs,
+                )
+            else:
+                try:
+                    model = loader.from_pretrained(
+                        model_name,
+                        attn_implementation="sdpa",
+                        device_map=None,
+                        **load_kwargs,
+                    )
+                except Exception as exc_sdpa:
+                    msg = str(exc_sdpa)
+                    if "scaled_dot_product_attention" in msg or "attn_implementation" in msg:
+                        print(f"[WARN] sdpa load failed ({exc_sdpa}); eager attention.")
+                        model = loader.from_pretrained(
+                            model_name,
+                            attn_implementation="eager",
+                            device_map=None,
+                            **load_kwargs,
+                        )
+                    else:
+                        print(f"[WARN] sdpa load failed ({exc_sdpa}); default attention.")
+                        model = loader.from_pretrained(
+                            model_name,
+                            device_map=None,
+                            **load_kwargs,
+                        )
+            break
+        except AttributeError as exc:
+            last_exc = exc
+            if "all_tied_weights_keys" not in str(exc):
+                model = None
+                continue
+            print("[WARN] Auto device-map failed for this model; retrying without accelerate sharding.")
+            try:
+                model = loader.from_pretrained(
+                    model_name,
+                    device_map=None,
+                    low_cpu_mem_usage=True,
+                    **load_kwargs,
+                )
+            except Exception:
+                print("[WARN] Plain load also failed; retrying with the most conservative path.")
+                model = loader.from_pretrained(
+                    model_name,
+                    device_map=None,
+                    low_cpu_mem_usage=False,
+                    **load_kwargs,
+                )
+            break
+        except Exception as exc:
+            last_exc = exc
+            model = None
+            continue
+    if model is None:
+        raise last_exc if last_exc is not None else RuntimeError("Failed to load model.")
 
     if not use_qlora and next(model.parameters()).device.type != "cuda":
         try:

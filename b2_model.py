@@ -315,14 +315,25 @@ def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
     ], dim=1)
 
     # Many HF causal LMs return `loss` when `labels` is provided. Some remote
-    # wrappers (e.g. LLaDA) warn and return loss=None, so we fall back to a
-    # manual next-token cross entropy from logits.
-    outputs = model(
-        inputs_embeds=inputs_embeds,
-        attention_mask=full_attention,
-        labels=labels,
-        return_dict=True,
-    )
+    # wrappers (e.g. LLaDA / LLaDA-MoE diffusion LMs) either:
+    # - don't accept `labels`, OR
+    # - accept it but always return loss=None.
+    #
+    # In those cases we compute cross-entropy manually from logits.
+    try:
+        outputs = model(
+            inputs_embeds=inputs_embeds,
+            attention_mask=full_attention,
+            labels=labels,
+            return_dict=True,
+        )
+    except TypeError:
+        outputs = model(
+            inputs_embeds=inputs_embeds,
+            attention_mask=full_attention,
+            return_dict=True,
+        )
+
     loss = getattr(outputs, "loss", None)
     if loss is not None:
         return loss
@@ -331,7 +342,21 @@ def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
     if logits is None:
         raise RuntimeError("Model forward did not return `loss` or `logits`; cannot compute LM loss.")
 
-    # Shift for causal LM: predict token t+1 from position t.
+    # Heuristic: LLaDA-style diffusion models predict tokens at the *same*
+    # positions (no causal shift), while autoregressive CausalLMs predict next token.
+    cfg = getattr(model, "config", None)
+    model_type = str(getattr(cfg, "model_type", "")).lower() if cfg is not None else ""
+    is_llada_family = ("llada" in model_type) or ("llada" in model.__class__.__name__.lower())
+
+    if is_llada_family and logits.shape[1] == labels.shape[1]:
+        # Position-wise token prediction (diffusion / masked style).
+        return F.cross_entropy(
+            logits.view(-1, logits.size(-1)),
+            labels.view(-1),
+            ignore_index=-100,
+        )
+
+    # Default: causal LM shift (predict token t+1 from position t).
     shift_logits = logits[:, :-1, :].contiguous()
     shift_labels = labels[:, 1:].contiguous()
     return F.cross_entropy(
