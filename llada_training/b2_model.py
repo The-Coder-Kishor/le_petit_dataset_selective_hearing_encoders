@@ -291,16 +291,24 @@ def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
     if max_length is not None:
         tok_kw["max_length"] = max_length
     enc = tokenizer(texts, **tok_kw)
-    input_ids = enc["input_ids"].to(eeg_prefix.device)
-    attention_mask = enc["attention_mask"].to(eeg_prefix.device)
-    token_embeds = model.get_input_embeddings()(input_ids)
+    input_ids = enc["input_ids"]
+    attention_mask = enc["attention_mask"]
+    token_embeds = model.get_input_embeddings()(input_ids.to(eeg_prefix.device))
+
+    # Use the LM embedding device as the canonical device for all tensors in
+    # the forward pass. With `device_map="auto"`, the embedding layer may live
+    # on a different GPU than the EEG decoder, so we must explicitly move the
+    # tokenizer outputs to the same device before concatenation.
+    target_device = token_embeds.device
+    input_ids = input_ids.to(target_device)
+    attention_mask = attention_mask.to(target_device)
 
     # Match prefix dtype/device to the LM embeddings (e.g. fp16 LM + fp32 prefix).
-    eeg_prefix = eeg_prefix.to(device=token_embeds.device, dtype=token_embeds.dtype)
+    eeg_prefix = eeg_prefix.to(device=target_device, dtype=token_embeds.dtype)
 
     prefix_mask = torch.ones(
         (eeg_prefix.shape[0], eeg_prefix.shape[1]),
-        device=eeg_prefix.device,
+        device=target_device,
         dtype=attention_mask.dtype,
     )
     inputs_embeds = torch.cat([eeg_prefix, token_embeds], dim=1)
@@ -315,25 +323,14 @@ def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
     ], dim=1)
 
     # Many HF causal LMs return `loss` when `labels` is provided. Some remote
-    # wrappers (e.g. LLaDA / LLaDA-MoE diffusion LMs) either:
-    # - don't accept `labels`, OR
-    # - accept it but always return loss=None.
-    #
-    # In those cases we compute cross-entropy manually from logits.
-    try:
-        outputs = model(
-            inputs_embeds=inputs_embeds,
-            attention_mask=full_attention,
-            labels=labels,
-            return_dict=True,
-        )
-    except TypeError:
-        outputs = model(
-            inputs_embeds=inputs_embeds,
-            attention_mask=full_attention,
-            return_dict=True,
-        )
-
+    # wrappers (e.g. LLaDA) warn and return loss=None, so we fall back to a
+    # manual next-token cross entropy from logits.
+    outputs = model(
+        inputs_embeds=inputs_embeds,
+        attention_mask=full_attention,
+        labels=labels,
+        return_dict=True,
+    )
     loss = getattr(outputs, "loss", None)
     if loss is not None:
         return loss
@@ -342,21 +339,7 @@ def decoder_lm_loss(model, tokenizer, eeg_prefix: torch.Tensor,
     if logits is None:
         raise RuntimeError("Model forward did not return `loss` or `logits`; cannot compute LM loss.")
 
-    # Heuristic: LLaDA-style diffusion models predict tokens at the *same*
-    # positions (no causal shift), while autoregressive CausalLMs predict next token.
-    cfg = getattr(model, "config", None)
-    model_type = str(getattr(cfg, "model_type", "")).lower() if cfg is not None else ""
-    is_llada_family = ("llada" in model_type) or ("llada" in model.__class__.__name__.lower())
-
-    if is_llada_family and logits.shape[1] == labels.shape[1]:
-        # Position-wise token prediction (diffusion / masked style).
-        return F.cross_entropy(
-            logits.view(-1, logits.size(-1)),
-            labels.view(-1),
-            ignore_index=-100,
-        )
-
-    # Default: causal LM shift (predict token t+1 from position t).
+    # Shift for causal LM: predict token t+1 from position t.
     shift_logits = logits[:, :-1, :].contiguous()
     shift_labels = labels[:, 1:].contiguous()
     return F.cross_entropy(

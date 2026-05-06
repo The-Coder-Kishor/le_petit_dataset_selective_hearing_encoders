@@ -28,7 +28,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
 from tqdm.auto import tqdm
-from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModel
+from transformers import AutoTokenizer, AutoModelForCausalLM
 
 from b2_model import EEGDecoderDataset, EEGPrefixDecoder, decoder_lm_loss, get_lm_hidden_size
 from b2_llada_compat import enable_llada_compat
@@ -42,6 +42,22 @@ def _resolve_resume_path(resume_from: str, out_dir: Path) -> Path | None:
         return p if p.exists() else None
     p = Path(resume_from)
     return p if p.exists() else None
+
+
+def _restore_early_stopping_state(ckpt: dict, history: list[dict], default_best: float) -> tuple[float, int]:
+    best_val_loss = float(ckpt.get("best_val_loss", default_best))
+    no_improve = int(ckpt.get("epochs_without_improvement", 0))
+    if history and "epochs_without_improvement" not in ckpt:
+        best_val_loss = float("inf")
+        no_improve = 0
+        for row in history:
+            val_loss = float(row.get("val_loss", float("inf")))
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                no_improve = 0
+            else:
+                no_improve += 1
+    return best_val_loss, no_improve
 
 
 def train(args):
@@ -101,30 +117,20 @@ def train(args):
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     else:
         dtype = torch.float32
-    load_kw = {"trust_remote_code": True, "torch_dtype": dtype}
-    llm = None
-    # Prefer a causal-LM wrapper when available, but fall back to AutoModel
-    # for diffusion-style LLaDA variants (e.g. LLaDA-MoE advertises AutoModel).
-    for loader in (AutoModelForCausalLM, AutoModel):
-        try:
-            try:
-                llm = loader.from_pretrained(args.model_name, attn_implementation="sdpa", **load_kw)
-            except Exception as exc_sdpa:
-                msg = str(exc_sdpa)
-                if "scaled_dot_product_attention" in msg or "attn_implementation" in msg:
-                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying eager attention.")
-                    llm = loader.from_pretrained(args.model_name, attn_implementation="eager", **load_kw)
-                else:
-                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying default attention.")
-                    llm = loader.from_pretrained(args.model_name, **load_kw)
-            break
-        except Exception as exc:
-            llm = None
-            last_exc = exc
-    if llm is None:
-        raise last_exc
-    if next(llm.parameters()).device.type != device.type:
-        llm = llm.to(device)
+    load_kwargs = {"trust_remote_code": True, "dtype": dtype}
+    try:
+        llm = AutoModelForCausalLM.from_pretrained(
+            args.model_name,
+            attn_implementation="sdpa",
+            device_map="auto",
+            low_cpu_mem_usage=True,
+            **load_kwargs,
+        )
+    except Exception as exc:
+        print(f"[WARN] sdpa load failed ({exc}); retrying without sdpa with auto device map.")
+        llm = AutoModelForCausalLM.from_pretrained(
+            args.model_name, device_map="auto", low_cpu_mem_usage=True, **load_kwargs
+        )
     if hasattr(llm, "gradient_checkpointing_enable"):
         try:
             llm.gradient_checkpointing_enable()
@@ -151,6 +157,7 @@ def train(args):
 
     history = []
     best_val_loss = float("inf")
+    epochs_without_improvement = 0
     start_epoch = 1
     ckpt_dir = out / "epoch_checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -162,9 +169,15 @@ def train(args):
         opt.load_state_dict(ckpt["opt"])
         sched.load_state_dict(ckpt["sched"])
         history = ckpt.get("history", [])
-        best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+        best_val_loss, epochs_without_improvement = _restore_early_stopping_state(ckpt, history, float("inf"))
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         print(f"Resumed from {resume_path} at epoch {start_epoch}")
+
+    patience = max(0, int(getattr(args, "early_stopping_patience", 0)))
+    if patience > 0:
+        print(f"Early stopping: enabled (patience={patience})")
+    else:
+        print("Early stopping: disabled")
 
     epoch_pbar = tqdm(range(start_epoch, args.epochs + 1), desc="Training epochs", unit="epoch")
     for epoch in epoch_pbar:
@@ -224,15 +237,24 @@ def train(args):
         epoch_pbar.set_postfix(loss=f"{train_loss:.4f}", val_loss=f"{val_loss:.4f}", ppl=f"{ppl:.2f}")
         print(f"Ep {epoch:03d}  train_loss={train_loss:.4f}  val_loss={val_loss:.4f}  ppl={ppl:.2f}")
 
-        if val_loss < best_val_loss:
+        improved = val_loss < best_val_loss
+        if improved:
             best_val_loss = val_loss
+            epochs_without_improvement = 0
             torch.save({"decoder": decoder.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict()}, out / "best_model.pt")
             print(f"  ✓ saved best (val_loss={best_val_loss:.4f})")
+        else:
+            epochs_without_improvement += 1
 
-        if (epoch % args.save_every == 0) or (epoch == args.epochs):
+        stop_now = patience > 0 and epochs_without_improvement >= patience
+        if stop_now:
+            print(f"  [EARLY STOP] no val_loss improvement for {epochs_without_improvement} epoch(s); stopping.")
+
+        if (epoch % args.save_every == 0) or (epoch == args.epochs) or stop_now:
             state = {
                 "epoch": epoch,
                 "best_val_loss": best_val_loss,
+                "epochs_without_improvement": epochs_without_improvement,
                 "history": history,
                 "decoder": decoder.state_dict(),
                 "opt": opt.state_dict(),
@@ -242,6 +264,9 @@ def train(args):
             latest_file = out / "latest_checkpoint.pt"
             torch.save(state, epoch_file)
             torch.save(state, latest_file)
+
+        if stop_now:
+            break
 
     with open(out / "history.json", "w") as f:
         json.dump({"strategy": "SI", "model_tag": args.model_tag,
@@ -290,4 +315,6 @@ if __name__ == "__main__":
     parser.add_argument("--output_dir",   default="checkpoints/SI/qwen3_1.7b")
     parser.add_argument("--resume_from",  default="none", help="none | latest | /path/to/checkpoint.pt")
     parser.add_argument("--save_every",   type=int, default=1)
+    parser.add_argument("--early_stopping_patience", type=int, default=0,
+                        help="Stop after this many consecutive epochs without val_loss improvement. 0 disables.")
     train(parser.parse_args())

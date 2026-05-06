@@ -39,7 +39,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
-from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModel, BitsAndBytesConfig
+from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
 from transformers.modeling_utils import PreTrainedModel
 from peft import LoraConfig, get_peft_model, TaskType, get_peft_model_state_dict, set_peft_model_state_dict
 from tqdm.auto import tqdm
@@ -122,6 +122,22 @@ def _resolve_resume_path(resume_from: str, out_dir: Path) -> Path | None:
     return p if p.exists() else None
 
 
+def _restore_early_stopping_state(ckpt: dict, history: list[dict], default_best: float) -> tuple[float, int]:
+    best_val_loss = float(ckpt.get("best_val_loss", default_best))
+    no_improve = int(ckpt.get("epochs_without_improvement", 0))
+    if history and "epochs_without_improvement" not in ckpt:
+        best_val_loss = float("inf")
+        no_improve = 0
+        for row in history:
+            val_loss = float(row.get("val_loss", float("inf")))
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                no_improve = 0
+            else:
+                no_improve += 1
+    return best_val_loss, no_improve
+
+
 def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
                           target_modules: list):
     """Load LLM with LoRA or QLoRA adapters."""
@@ -139,84 +155,68 @@ def load_model_with_lora(model_name: str, lora_rank: int, use_qlora: bool,
     load_kwargs = dict(
         trust_remote_code=True,
         quantization_config=bnb_config,
-        torch_dtype=torch.float16 if not use_qlora else None,
+        dtype=torch.float16 if not use_qlora else None,
     )
 
-    loaders = (AutoModelForCausalLM, AutoModel)
-    model = None
-    last_exc: Exception | None = None
-    for loader in loaders:
-        try:
-            if use_qlora:
-                model = loader.from_pretrained(
-                    model_name,
-                    device_map="auto",
-                    **load_kwargs,
-                )
-            else:
-                try:
-                    model = loader.from_pretrained(
-                        model_name,
-                        attn_implementation="sdpa",
-                        device_map=None,
-                        **load_kwargs,
-                    )
-                except Exception as exc_sdpa:
-                    msg = str(exc_sdpa)
-                    if "scaled_dot_product_attention" in msg or "attn_implementation" in msg:
-                        print(f"[WARN] sdpa load failed ({exc_sdpa}); eager attention.")
-                        model = loader.from_pretrained(
-                            model_name,
-                            attn_implementation="eager",
-                            device_map=None,
-                            **load_kwargs,
-                        )
-                    else:
-                        print(f"[WARN] sdpa load failed ({exc_sdpa}); default attention.")
-                        model = loader.from_pretrained(
-                            model_name,
-                            device_map=None,
-                            **load_kwargs,
-                        )
-            break
-        except AttributeError as exc:
-            last_exc = exc
-            if "all_tied_weights_keys" not in str(exc):
-                model = None
-                continue
-            print("[WARN] Auto device-map failed for this model; retrying without accelerate sharding.")
+    try:
+        if use_qlora:
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name,
+                device_map="auto",
+                low_cpu_mem_usage=True,
+                **load_kwargs,
+            )
+        else:
             try:
-                model = loader.from_pretrained(
+                model = AutoModelForCausalLM.from_pretrained(
                     model_name,
-                    device_map=None,
+                    attn_implementation="sdpa",
+                    device_map="auto",
                     low_cpu_mem_usage=True,
                     **load_kwargs,
                 )
-            except Exception:
-                print("[WARN] Plain load also failed; retrying with the most conservative path.")
-                model = loader.from_pretrained(
+            except Exception as exc:
+                print(f"[WARN] sdpa load failed ({exc}); retrying without sdpa using auto device map.")
+                model = AutoModelForCausalLM.from_pretrained(
                     model_name,
-                    device_map=None,
-                    low_cpu_mem_usage=False,
+                    device_map="auto",
+                    low_cpu_mem_usage=True,
                     **load_kwargs,
                 )
-            break
-        except Exception as exc:
-            last_exc = exc
-            model = None
-            continue
-    if model is None:
-        raise last_exc if last_exc is not None else RuntimeError("Failed to load model.")
-
-    if not use_qlora and next(model.parameters()).device.type != "cuda":
+    except AttributeError as exc:
+        if "all_tied_weights_keys" not in str(exc):
+            raise
+        print("[WARN] Auto device-map failed for this model; retrying without accelerate sharding.")
         try:
-            model = model.to(torch.device("cuda" if torch.cuda.is_available() else "cpu"))
-        except Exception as exc:
-            print(f"[WARN] Could not move model cleanly: {exc}. Keeping current placement.")
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name,
+                device_map=None,
+                low_cpu_mem_usage=True,
+                **load_kwargs,
+            )
+        except Exception:
+            print("[WARN] Plain load also failed; retrying with the most conservative path.")
+            model = AutoModelForCausalLM.from_pretrained(
+                model_name,
+                device_map=None,
+                low_cpu_mem_usage=False,
+                **load_kwargs,
+            )
 
     if hasattr(model, "gradient_checkpointing_enable"):
-        model.gradient_checkpointing_enable()
-        model.enable_input_require_grads()     # needed for gradient checkpointing + PEFT
+        try:
+            model.gradient_checkpointing_enable()
+            model.enable_input_require_grads()     # needed for gradient checkpointing + PEFT
+        except Exception as exc:
+            print(f"[WARN] gradient_checkpointing_enable not supported for this model: {exc}; continuing without checkpointing.")
+
+    if hasattr(model, "config"):
+        # LLaDA's config may not define use_cache, but its forward path reads it.
+        # Set it explicitly so PEFT/accelerate forwards do not crash.
+        if not hasattr(model.config, "use_cache"):
+            model.config.use_cache = False
+        else:
+            model.config.use_cache = False
 
     lora_cfg = LoraConfig(
         task_type=TaskType.CAUSAL_LM,
@@ -263,6 +263,9 @@ def train(args):
     if dl_kw["num_workers"] > 0:
         dl_kw["persistent_workers"] = True
         dl_kw["prefetch_factor"] = 2
+    else:
+        # When num_workers=0, disable pinned memory to reduce system RAM pressure
+        dl_kw["pin_memory"] = False
     train_dl = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,  **dl_kw)
     val_dl   = DataLoader(val_ds,   batch_size=args.batch_size, shuffle=False, **dl_kw)
     print(f"Train: {len(train_ds)}  |  Val: {len(val_ds)}")
@@ -302,6 +305,7 @@ def train(args):
 
     history  = []
     best_val_loss = float("inf")
+    epochs_without_improvement = 0
     start_epoch = 1
     ckpt_dir = out / "epoch_checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -316,9 +320,15 @@ def train(args):
         if "scaler" in ckpt:
             scaler.load_state_dict(ckpt["scaler"])
         history = ckpt.get("history", [])
-        best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+        best_val_loss, epochs_without_improvement = _restore_early_stopping_state(ckpt, history, float("inf"))
         start_epoch = int(ckpt.get("epoch", 0)) + 1
         print(f"Resumed from {resume_path} at epoch {start_epoch}")
+
+    patience = max(0, int(getattr(args, "early_stopping_patience", 0)))
+    if patience > 0:
+        print(f"Early stopping: enabled (patience={patience})")
+    else:
+        print("Early stopping: disabled")
 
     epoch_pbar = tqdm(range(start_epoch, args.epochs + 1), desc="Training epochs", unit="epoch")
     for epoch in epoch_pbar:
@@ -383,16 +393,25 @@ def train(args):
         epoch_pbar.set_postfix(loss=f"{train_loss:.4f}", val_loss=f"{val_loss:.4f}", ppl=f"{ppl:.2f}")
         print(f"Ep {epoch:03d}  train_loss={train_loss:.4f}  val_loss={val_loss:.4f}  ppl={ppl:.2f}")
 
-        if val_loss < best_val_loss:
+        improved = val_loss < best_val_loss
+        if improved:
             best_val_loss = val_loss
+            epochs_without_improvement = 0
             llm.save_pretrained(str(out / "lora_adapter"))
             torch.save({"decoder": decoder.state_dict(), "lora": get_peft_model_state_dict(llm)}, out / "best_model.pt")
             print(f"  ✓ saved best (val_loss={best_val_loss:.4f})")
+        else:
+            epochs_without_improvement += 1
 
-        if (epoch % args.save_every == 0) or (epoch == args.epochs):
+        stop_now = patience > 0 and epochs_without_improvement >= patience
+        if stop_now:
+            print(f"  [EARLY STOP] no val_loss improvement for {epochs_without_improvement} epoch(s); stopping.")
+
+        if (epoch % args.save_every == 0) or (epoch == args.epochs) or stop_now:
             state = {
                 "epoch": epoch,
                 "best_val_loss": best_val_loss,
+                "epochs_without_improvement": epochs_without_improvement,
                 "history": history,
                 "decoder": decoder.state_dict(),
                 "lora": get_peft_model_state_dict(llm),
@@ -404,6 +423,9 @@ def train(args):
             latest_file = out / "latest_checkpoint.pt"
             torch.save(state, epoch_file)
             torch.save(state, latest_file)
+
+        if stop_now:
+            break
 
     with open(out / "history.json", "w") as f:
         json.dump({"strategy": "QLoRA" if use_qlora else "LoRA",
@@ -452,4 +474,6 @@ if __name__ == "__main__":
     parser.add_argument("--output_dir",      default="checkpoints/LoRA/qwen3_1.7b")
     parser.add_argument("--resume_from",     default="none", help="none | latest | /path/to/checkpoint.pt")
     parser.add_argument("--save_every",      type=int, default=1)
+    parser.add_argument("--early_stopping_patience", type=int, default=0,
+                        help="Stop after this many consecutive epochs without val_loss improvement. 0 disables.")
     train(parser.parse_args())

@@ -26,11 +26,16 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
-from transformers import AutoTokenizer, AutoModelForCausalLM, AutoModel
+from transformers import AutoTokenizer, AutoModelForCausalLM
 from transformers.modeling_utils import PreTrainedModel
 from tqdm.auto import tqdm
 
 from b2_model import EEGDecoderDataset, EEGPrefixDecoder, decoder_lm_loss, get_lm_hidden_size
+
+try:
+    import bitsandbytes as bnb  # type: ignore
+except Exception:
+    bnb = None
 
 
 def enable_llada_compat(model_name: str):
@@ -108,6 +113,22 @@ def _resolve_resume_path(resume_from: str, out_dir: Path) -> Path | None:
     return p if p.exists() else None
 
 
+def _build_optimizer(parameters, args):
+    optimizer_name = str(args.optimizer).lower()
+    if optimizer_name in {"adamw8bit", "paged_adamw8bit", "8bit"}:
+        if bnb is None:
+            print("[WARN] bitsandbytes is unavailable; falling back to torch.optim.AdamW.")
+        else:
+            optimizer_cls = getattr(bnb.optim, "PagedAdamW8bit", None)
+            if optimizer_cls is None:
+                optimizer_cls = getattr(bnb.optim, "AdamW8bit", None)
+            if optimizer_cls is not None:
+                print(f"Using optimizer: {optimizer_cls.__name__}")
+                return optimizer_cls(parameters, lr=args.lr, weight_decay=1e-4)
+            print("[WARN] bitsandbytes optimizer class missing; falling back to torch.optim.AdamW.")
+    return torch.optim.AdamW(parameters, lr=args.lr, weight_decay=1e-4)
+
+
 def train(args):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     out = Path(args.output_dir)
@@ -155,39 +176,24 @@ def train(args):
     else:
         lm_dtype = torch.float32
     load_kwargs = dict(trust_remote_code=True, torch_dtype=lm_dtype)
-    llm = None
-    last_exc: Exception | None = None
-    for loader in (AutoModelForCausalLM, AutoModel):
+    try:
+        llm = AutoModelForCausalLM.from_pretrained(
+            args.model_name, attn_implementation="sdpa", **load_kwargs
+        )
+    except Exception as exc:
+        print(f"[WARN] sdpa load failed ({exc}); retrying default attention.")
         try:
-            try:
-                llm = loader.from_pretrained(args.model_name, attn_implementation="sdpa", **load_kwargs)
-            except Exception as exc_sdpa:
-                msg = str(exc_sdpa)
-                if "scaled_dot_product_attention" in msg or "attn_implementation" in msg:
-                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying eager attention.")
-                    llm = loader.from_pretrained(args.model_name, attn_implementation="eager", **load_kwargs)
-                else:
-                    print(f"[WARN] sdpa load failed ({exc_sdpa}); retrying default attention.")
-                    llm = loader.from_pretrained(args.model_name, **load_kwargs)
-            break
-        except AttributeError as exc:
-            last_exc = exc
-            if "all_tied_weights_keys" not in str(exc):
-                continue
+            llm = AutoModelForCausalLM.from_pretrained(args.model_name, **load_kwargs)
+        except AttributeError as exc2:
+            if "all_tied_weights_keys" not in str(exc2):
+                raise
             print("[WARN] Initial load failed; retrying without accelerate sharding.")
-            llm = loader.from_pretrained(
+            llm = AutoModelForCausalLM.from_pretrained(
                 args.model_name,
                 device_map=None,
                 low_cpu_mem_usage=True,
                 **load_kwargs,
             )
-            break
-        except Exception as exc:
-            last_exc = exc
-            llm = None
-            continue
-    if llm is None:
-        raise last_exc if last_exc is not None else RuntimeError("Failed to load model.")
 
     if next(llm.parameters()).device.type != device.type:
         try:
@@ -213,12 +219,14 @@ def train(args):
     trainable = [p for p in list(llm.parameters()) + list(decoder.parameters()) if p.requires_grad]
     print(f"Trainable params: {sum(p.numel() for p in trainable):,}")
 
-    opt = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=1e-4)
+    opt = _build_optimizer(trainable, args)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs)
-    scaler = torch.amp.GradScaler("cuda") if torch.cuda.is_available() else torch.amp.GradScaler()
+    use_grad_scaler = torch.cuda.is_available() and lm_dtype == torch.float16
+    scaler = torch.amp.GradScaler("cuda") if use_grad_scaler else None
 
     history = []
     best_val_loss = float("inf")
+    no_improve_epochs = 0
     acc_steps = args.acc_steps
     start_epoch = 1
     ckpt_dir = out / "epoch_checkpoints"
@@ -232,7 +240,7 @@ def train(args):
             llm.load_state_dict(ckpt["llm"])
         opt.load_state_dict(ckpt["opt"])
         sched.load_state_dict(ckpt["sched"])
-        if "scaler" in ckpt:
+        if scaler is not None and "scaler" in ckpt:
             scaler.load_state_dict(ckpt["scaler"])
         history = ckpt.get("history", [])
         best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
@@ -250,7 +258,7 @@ def train(args):
         for step, (eeg, _, _, texts) in enumerate(train_pbar):
             eeg = eeg.to(device)
 
-            with torch.amp.autocast("cuda", enabled=torch.cuda.is_available()):
+            with torch.amp.autocast("cuda", enabled=torch.cuda.is_available(), dtype=lm_dtype if torch.cuda.is_available() else None):
                 prefix = decoder(eeg)
                 loss = decoder_lm_loss(
                     llm,
@@ -262,13 +270,18 @@ def train(args):
                 )
                 loss = loss / acc_steps
 
-            scaler.scale(loss).backward()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
 
             if (step + 1) % acc_steps == 0:
-                scaler.unscale_(opt)
+                if scaler is not None:
+                    scaler.unscale_(opt)
                 nn.utils.clip_grad_norm_(trainable, 1.0)
-                scaler.step(opt)
-                scaler.update()
+                opt.step()
+                if scaler is not None:
+                    scaler.update()
                 opt.zero_grad()
 
             train_loss += loss.item() * acc_steps
@@ -310,10 +323,19 @@ def train(args):
         epoch_pbar.set_postfix(loss=f"{train_loss:.4f}", val_loss=f"{val_loss:.4f}", ppl=f"{ppl:.2f}")
         print(f"Ep {epoch:03d}  train_loss={train_loss:.4f}  val_loss={val_loss:.4f}  ppl={ppl:.2f}")
 
-        if val_loss < best_val_loss:
+        if val_loss < (best_val_loss - float(args.early_stop_min_delta)):
             best_val_loss = val_loss
+            no_improve_epochs = 0
             torch.save({"decoder": decoder.state_dict(), "llm": llm.state_dict()}, out / "best_model.pt")
             print(f"  ✓ saved best (val_loss={best_val_loss:.4f})")
+        else:
+            no_improve_epochs += 1
+            if no_improve_epochs >= max(0, int(args.early_stop_patience)):
+                print(
+                    f"  ⏹ early stopping after {no_improve_epochs} epochs without val_loss improvement "
+                    f"(patience={args.early_stop_patience}, min_delta={args.early_stop_min_delta})"
+                )
+                break
 
         if (epoch % args.save_every == 0) or (epoch == args.epochs):
             state = {
@@ -324,8 +346,9 @@ def train(args):
                 "llm": llm.state_dict(),
                 "opt": opt.state_dict(),
                 "sched": sched.state_dict(),
-                "scaler": scaler.state_dict(),
             }
+            if scaler is not None:
+                state["scaler"] = scaler.state_dict()
             epoch_file = ckpt_dir / f"epoch_{epoch:03d}.pt"
             latest_file = out / "latest_checkpoint.pt"
             torch.save(state, epoch_file)
@@ -369,7 +392,12 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--proj_layers", type=int, default=3)
     parser.add_argument("--prefix_len", type=int, default=8)
+    parser.add_argument("--optimizer", default="adamw8bit", help="adamw8bit | adamw")
+    parser.add_argument("--early_stop_patience", type=int, default=3)
+    parser.add_argument("--early_stop_min_delta", type=float, default=0.0)
     parser.add_argument("--output_dir", default="checkpoints/IT/qwen3_1.7b")
     parser.add_argument("--resume_from", default="none", help="none | latest | /path/to/checkpoint.pt")
     parser.add_argument("--save_every", type=int, default=1)
     train(parser.parse_args())
+
+

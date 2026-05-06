@@ -1,23 +1,24 @@
 #!/bin/bash
 # ============================================================
-# B2 LLaDA-only Run Script (MoE 7B A1B)
+# B2 Run Script — LLaDA on a subject subset
 #
-# Runs ONLY the LLaDA backbone through:
-#   - Transcript alignment
-#   - Straight Inference (SI)
-#   - Instruction Tuning (IT)
-#   - LoRA / QLoRA (recommended for 8B on small GPUs)
-#
-# Defaults are conservative to reduce OOM on 11GB cards.
+# Same as `run_b2_pipeline_llada_only.sh`, but you can restrict the run
+# to a subset of subjects to speed up epochs / debugging.
 #
 # Usage:
-#   bash run_b2_pipeline_llada_only.sh
+#   SUBJECTS="sub-01 sub-02 sub-03" bash run_b2_pipeline_llada_subset.sh
 #
-# Override GPU:
-#   GPU_LLADA=0 bash run_b2_pipeline_llada_only.sh
+# Or put one subject per line (comments allowed with #):
+#   SUBJECTS_FILE=subjects_small.txt bash run_b2_pipeline_llada_subset.sh
 #
-# Disable IT (recommended on 11GB):
-#   ENABLE_IT=0 bash run_b2_pipeline_llada_only.sh
+# If neither SUBJECTS nor SUBJECTS_FILE is set, it falls back to scanning
+# `preprocessed_data/sub-*/` like the full pipeline.
+#
+# Common overrides:
+#   GPU_LLADA=0 RESUME=1 bash run_b2_pipeline_llada_subset.sh
+#   SKIP_STEP1=0 SKIP_STEP2=0 bash run_b2_pipeline_llada_subset.sh
+#   MAX_SEQ_LEN=192 bash run_b2_pipeline_llada_subset.sh
+#   EARLY_STOPPING_PATIENCE=5 bash run_b2_pipeline_llada_subset.sh
 # ============================================================
 
 set -euo pipefail
@@ -25,8 +26,13 @@ set -euo pipefail
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 
 PYTHON_BIN=${PYTHON_BIN:-python3}
-GPU_LLADA=${GPU_LLADA:-${GPU0:-0}}
-echo "Using GPU: $GPU_LLADA (LLaDA)"
+
+GPU_LLADA=${GPU_LLADA:-${GPU0:-"3,4,5,6,7"}}
+echo "Using GPU(s): $GPU_LLADA (LLaDA)"
+
+# Ensure all child processes see the selected GPUs by default.
+# You can override per-call by prefixing `CUDA_VISIBLE_DEVICES=...`.
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-$GPU_LLADA}"
 
 DATASET_ROOT="./le_petit_dataset/ds005345-download"
 PREPROCESSED="preprocessed_data"
@@ -35,33 +41,50 @@ ALIGNED="aligned"
 CKPTS="checkpoints"
 LOGS="logs"
 
+EEG_DIM=128
+LAYERS="8 16 24"
+
 RESUME=${RESUME:-1}
 SKIP_STEP1=${SKIP_STEP1:-1}
-SKIP_STEP2=${SKIP_STEP2:-1}
+SKIP_STEP2=${SKIP_STEP2:-0}
 
-# On 11GB cards, full IT for 8B is often OOM. Keep toggle.
-ENABLE_IT=${ENABLE_IT:-1}
+ENABLE_IT=${ENABLE_IT:-0}
+ENABLE_LORA=${ENABLE_LORA:-1}
 
 # --- choose subset here (edit if you want) ---
 # Default: subjects 1..10
-SUBJECTS=${SUBJECTS:-"sub-01 sub-02 sub-03 sub-04 sub-05 sub-06 sub-07 sub-08 sub-09 sub-10"}
+SUBJECTS=${SUBJECTS:-"sub-01 sub-02 sub-04 sub-05 sub-06 sub-07 sub-08 sub-09 sub-10"}
 # Alternative: put one subject per line (comments with # ok)
 # SUBJECTS_FILE=${SUBJECTS_FILE:-"subjects_small.txt"}
 # --------------------------------------------
 
+# Allow pipeline-level overrides without editing the script.
+MAX_SEQ_LEN=${MAX_SEQ_LEN:-192}
+SI_BATCH_SIZE=${SI_BATCH_SIZE:-1}
+SI_ACCUM=${SI_ACCUM:-32}
+IT_BATCH_SIZE=${IT_BATCH_SIZE:-1}
+IT_ACCUM=${IT_ACCUM:-32}
+IT_MAX_SEQ_LEN=${IT_MAX_SEQ_LEN:-128}
+NUM_WORKERS=${NUM_WORKERS:-0}
+EARLY_STOPPING_PATIENCE=${EARLY_STOPPING_PATIENCE:-3}
+
 mkdir -p "$LOGS"
 
-LLADA_NAME="inclusionAI/LLaDA-MoE-7B-A1B-Instruct"
-LLADA_TAG="llada_moe_7b_a1b_instruct"
-# Kept for legacy flags (some scripts accept --llm_dim but infer hidden size).
+LLADA_NAME="GSAI-ML/LLaDA-8B-Base"
+LLADA_TAG="llada_8b"
 LLADA_DIM=4096
-LAYERS="8 16 24"
-EEG_DIM=128
 
+TRAIN_RESUME_ARG=""
 if [ "$RESUME" = "1" ]; then
   echo "Resume mode: ON"
+  TRAIN_RESUME_ARG="--resume_from latest"
 else
   echo "Resume mode: OFF"
+fi
+
+ALIGN_RESUME_ARG=""
+if [ "$RESUME" = "1" ]; then
+  ALIGN_RESUME_ARG="--skip_existing"
 fi
 
 is_feature_done() {
@@ -92,24 +115,11 @@ is_train_done() {
     return $?
   fi
   if [ "$strategy" = "LoRA" ]; then
-    [ -f "$out_dir/best_model.pt" ] && [ -f "$out_dir/lora_adapter/adapter_config.json" ]
+    [ -f "$out_dir/best_projector.pt" ] && [ -f "$out_dir/lora_adapter/adapter_config.json" ]
     return $?
   fi
   return 1
 }
-
-TRAIN_RESUME_ARG=""
-if [ "$RESUME" = "1" ]; then
-  TRAIN_RESUME_ARG="--resume_from latest"
-fi
-
-ALIGN_RESUME_ARG=""
-if [ "$RESUME" = "1" ]; then
-  ALIGN_RESUME_ARG="--skip_existing"
-fi
-
-echo "Scanning for valid subjects in $PREPROCESSED ..."
-VALID_SUBJECTS=""
 
 read_subjects_file() {
   local path="$1"
@@ -117,6 +127,7 @@ read_subjects_file() {
     echo "[ERROR] SUBJECTS_FILE not found: $path"
     exit 1
   fi
+  # Strip comments + blank lines; join into space-separated list.
   awk '{ sub(/#.*/, ""); gsub(/^[ \t]+|[ \t]+$/, ""); if (length($0)>0) print $0 }' "$path" | xargs
 }
 
@@ -137,14 +148,20 @@ validate_subjects() {
   echo "$out" | xargs
 }
 
+echo "Selecting subjects ..."
+VALID_SUBJECTS=""
 if [ -n "${SUBJECTS_FILE:-}" ]; then
   RAW_SUBJECTS="$(read_subjects_file "$SUBJECTS_FILE")"
   VALID_SUBJECTS="$(validate_subjects "$RAW_SUBJECTS")"
 elif [ -n "${SUBJECTS:-}" ]; then
   VALID_SUBJECTS="$(validate_subjects "$SUBJECTS")"
 else
+  echo "No SUBJECTS/SUBJECTS_FILE provided; scanning $PREPROCESSED ..."
   shopt -s nullglob
   subject_dirs=("$PREPROCESSED"/sub-*/)
+  if [ ${#subject_dirs[@]} -eq 0 ]; then
+    echo "  [WARN] No subject folders found under $PREPROCESSED"
+  fi
   for sub_dir in "${subject_dirs[@]}"; do
     sub=$(basename "$sub_dir")
     if [ -d "$sub_dir" ] && find "$sub_dir" -maxdepth 4 -type f -name "*.fif" | grep -q .; then
@@ -159,7 +176,7 @@ fi
 
 COUNT=$(echo "$VALID_SUBJECTS" | wc -w | xargs)
 echo "Valid subjects ($COUNT): $VALID_SUBJECTS"
-[ "$COUNT" -eq 0 ] && echo "[ERROR] No valid subjects. Check $PREPROCESSED path and .fif placement." && exit 1
+[ "$COUNT" -eq 0 ] && echo "[ERROR] No valid subjects selected." && exit 1
 
 echo ""
 echo "=== STEP 1: EEG feature extraction ==="
@@ -174,19 +191,19 @@ else
     fi
   done
   if [ "$RESUME" = "1" ] && [ "$FEATURE_DONE" -eq 1 ]; then
-    echo "Step 1 already complete for all subjects. Skipping."
+    echo "Step 1 already complete for selected subjects. Skipping."
   else
     "$PYTHON_BIN" b2_eeg_feature_extractor.py \
       --input_dir  "$PREPROCESSED" \
       --output_dir "$FEATURES" \
       --subjects   $VALID_SUBJECTS \
-      2>&1 | tee "$LOGS/step1_features.log"
+      2>&1 | tee "$LOGS/step1_features_llada_subset.log"
   fi
   echo "Step 1 complete."
 fi
 
 echo ""
-echo "=== STEP 2: Transcript alignment (LLaDA-MoE-7B-A1B-Instruct) ==="
+echo "=== STEP 2: Transcript alignment (LLaDA) ==="
 if [ "$SKIP_STEP2" = "1" ]; then
   echo "Step 2 forced skip (SKIP_STEP2=1)."
 else
@@ -198,7 +215,7 @@ else
       --model_name "$LLADA_NAME" --model_tag "$LLADA_TAG" \
       --output_dir "$ALIGNED/$LLADA_TAG" --layers $LAYERS \
       --subjects $VALID_SUBJECTS $ALIGN_RESUME_ARG \
-      --prefer_8bit --embed_batch_size 1 2>&1 | tee "$LOGS/align_${LLADA_TAG}.log"
+      --prefer_8bit --embed_batch_size 1 2>&1 | tee "$LOGS/align_llada_subset.log"
   fi
   echo "Step 2 complete."
 fi
@@ -210,10 +227,16 @@ echo "Backfilling missing segments.json (no LLM re-alignment) ..."
   --model_tag "$LLADA_TAG" \
   --transcript_dir "$DATASET_ROOT/annotation" \
   --subjects $VALID_SUBJECTS \
-  --task_map task_map.json 2>&1 | tee "$LOGS/backfill_segments_${LLADA_TAG}.log"
+  --task_map task_map.json 2>&1 | tee "$LOGS/backfill_segments_llada_subset.log"
+
+# Verify aligned data exists before proceeding to training
+if ! is_align_done "$LLADA_TAG"; then
+  echo "[ERROR] Alignment verification failed. Check $ALIGNED/$LLADA_TAG for missing files."
+  exit 1
+fi
 
 echo ""
-echo "=== STEP 3: SI training (LLaDA-MoE-7B-A1B-Instruct) ==="
+echo "=== STEP 3: SI training (LLaDA) ==="
 if [ "$RESUME" = "1" ] && is_train_done "SI" "$LLADA_TAG"; then
   echo "  [SKIP] SI $LLADA_TAG already complete."
 else
@@ -222,13 +245,14 @@ else
     --model_name "$LLADA_NAME" \
     --eeg_dim "$EEG_DIM" --llm_dim "$LLADA_DIM" \
     --subjects "$VALID_SUBJECTS" \
-    --batch_size 1 --grad_accum_steps 64 --max_seq_len 192 \
-    --output_dir "$CKPTS/SI/$LLADA_TAG" $TRAIN_RESUME_ARG 2>&1 | tee "$LOGS/SI_${LLADA_TAG}.log"
+    --batch_size "$SI_BATCH_SIZE" --grad_accum_steps "$SI_ACCUM" --max_seq_len "$MAX_SEQ_LEN" --num_workers "$NUM_WORKERS" \
+    --early_stopping_patience "$EARLY_STOPPING_PATIENCE" \
+    --output_dir "$CKPTS/SI/$LLADA_TAG" $TRAIN_RESUME_ARG 2>&1 | tee "$LOGS/SI_llada_subset.log"
 fi
 echo "Step 3 complete."
 
 echo ""
-echo "=== STEP 4: IT training (LLaDA-MoE-7B-A1B-Instruct) ==="
+echo "=== STEP 4: IT training (LLaDA) ==="
 if [ "$ENABLE_IT" != "1" ]; then
   echo "  [SKIP] IT disabled (ENABLE_IT=0)."
 elif [ "$RESUME" = "1" ] && is_train_done "IT" "$LLADA_TAG"; then
@@ -237,38 +261,38 @@ else
   CUDA_VISIBLE_DEVICES=$GPU_LLADA "$PYTHON_BIN" b2_train_IT.py \
     --aligned_dir "$ALIGNED/$LLADA_TAG" \
     --model_name "$LLADA_NAME" --model_tag "$LLADA_TAG" \
-    --eeg_dim "$EEG_DIM" --llm_dim "$LLADA_DIM" \
+    --eeg_dim "$EEG_DIM" \
     --subjects "$VALID_SUBJECTS" \
-    --batch_size 1 --acc_steps 64 --max_seq_len 128 \
-    --output_dir "$CKPTS/IT/$LLADA_TAG" $TRAIN_RESUME_ARG 2>&1 | tee "$LOGS/IT_${LLADA_TAG}.log"
+    --batch_size "$IT_BATCH_SIZE" --acc_steps "$IT_ACCUM" --max_seq_len "$IT_MAX_SEQ_LEN" --num_workers "$NUM_WORKERS" \
+    --early_stopping_patience "$EARLY_STOPPING_PATIENCE" \
+    --use_8bit_adam true \
+    --output_dir "$CKPTS/IT/$LLADA_TAG" $TRAIN_RESUME_ARG 2>&1 | tee "$LOGS/IT_llada_subset.log"
 fi
 echo "Step 4 complete."
 
 echo ""
-echo "=== STEP 5: QLoRA training (LLaDA-MoE-7B-A1B-Instruct) ==="
-if [ "$RESUME" = "1" ] && is_train_done "LoRA" "$LLADA_TAG"; then
+echo "=== STEP 5: QLoRA training (LLaDA) ==="
+if [ "$ENABLE_LORA" != "1" ]; then
+  echo "  [SKIP] LoRA disabled (ENABLE_LORA=0)."
+elif [ "$RESUME" = "1" ] && is_train_done "LoRA" "$LLADA_TAG"; then
   echo "  [SKIP] LoRA $LLADA_TAG already complete."
 else
   CUDA_VISIBLE_DEVICES=$GPU_LLADA "$PYTHON_BIN" b2_train_LoRA.py \
     --aligned_dir "$ALIGNED/$LLADA_TAG" \
     --model_name "$LLADA_NAME" --model_tag "$LLADA_TAG" \
-    --eeg_dim "$EEG_DIM" --llm_dim "$LLADA_DIM" \
+    --eeg_dim "$EEG_DIM" \
     --subjects "$VALID_SUBJECTS" \
     --lora_rank 16 --use_qlora true \
-    --batch_size 1 --acc_steps 64 --max_seq_len 192 \
-    --output_dir "$CKPTS/LoRA/$LLADA_TAG" $TRAIN_RESUME_ARG 2>&1 | tee "$LOGS/LoRA_${LLADA_TAG}.log"
+    --batch_size 2 --acc_steps 16 --max_seq_len "$MAX_SEQ_LEN" --num_workers "$NUM_WORKERS" \
+    --early_stopping_patience "$EARLY_STOPPING_PATIENCE" \
+    --output_dir "$CKPTS/LoRA/$LLADA_TAG" $TRAIN_RESUME_ARG 2>&1 | tee "$LOGS/LoRA_llada_subset.log"
 fi
 echo "Step 5 complete."
 
 echo ""
-echo "=== STEP 6: Aggregate results ==="
-"$PYTHON_BIN" b2_evaluate.py --mode aggregate --checkpoints_dir "$CKPTS" \
-  2>&1 | tee "$LOGS/evaluation.log"
-
-echo ""
 echo "================================================"
-echo " ALL DONE (LLaDA-only: $LLADA_TAG)"
-echo " Results : $CKPTS/results_table.csv"
-echo " Logs    : $LOGS/"
+echo " ALL DONE (LLaDA subset)"
+echo " Subjects : $VALID_SUBJECTS"
+echo " Logs     : $LOGS/"
 echo "================================================"
 
