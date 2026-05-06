@@ -1,0 +1,465 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{siunitx}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{caption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, fit, shapes.misc}
+
+% Fit figures (TikZ) to page width by default.
+\newcommand{\fitfigure}[1]{\resizebox{\linewidth}{!}{#1}}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\setlist[itemize]{topsep=4pt, itemsep=2pt, parsep=0pt}
+\setlist[enumerate]{topsep=4pt, itemsep=2pt, parsep=0pt}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\textit{EEG-to-Text Decoding with Prefix Conditioning}}
+\rhead{\textit{\today}}
+\cfoot{\thepage}
+\setlength{\headheight}{14pt}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!50!black,
+  citecolor=blue!50!black,
+  urlcolor=blue!50!black
+}
+
+\title{\textbf{EEG-to-Text Decoding with LLM Prefix Conditioning}\\
+\large Architecture, Training, and Model-Specific Pipeline Adaptations (Qwen / Llama / LLaDA-8B)}
+\author{Team-4}
+\date{\today}
+
+\begin{document}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+This report documents the model design and training methodology for EEG-to-text decoding on the \textit{Le Petit Prince} dataset (OpenNeuro \texttt{ds003643} v1.0.2). The approach uses \textbf{prefix conditioning}: each EEG window is mapped to a short sequence of continuous embeddings that is prepended to a causal transformer language model (LLM), enabling EEG-conditioned text generation. We describe (i) the data representations produced by the pipeline (EEG windows, transcript segments, alignment labels), (ii) the EEG-to-prefix architecture, and (iii) three training regimes—\textbf{Straight Inference (SI)}, \textbf{Instruction Tuning (IT)}, and \textbf{LoRA/QLoRA}. We then summarize why large-backbone training (LLaDA-8B) requires additional engineering (conservative alignment, micro-batching, quantization, and compatibility patches) compared to 1--2B backbones (Qwen/Llama).
+\end{abstract}
+
+\clearpage
+\pagestyle{fancy}
+\setcounter{tocdepth}{2}
+\tableofcontents
+\newpage
+
+\section{Introduction}
+EEG-to-text decoding is challenging because the supervision signal (transcript text) is discrete and high entropy, while the input (EEG) is noisy, high-dimensional, and only weakly predictive at short time scales. This project therefore adopts a \textbf{parameter-efficient conditioning strategy}: rather than learning a full EEG-to-text model from scratch, we learn an EEG-to-prefix module that places EEG information into a pretrained language model's embedding space.
+
+\textbf{Primary design choice.} Prefix conditioning lets us reuse a strong pretrained causal LM while keeping the learnable EEG-side capacity small and controllable (via EEG feature dimension \(D_{\mathrm{eeg}}\), prefix length \(P\), and MLP width/depth).
+
+\textbf{What this report covers.} The remainder of the report traces the full pipeline from dataset artifacts to training objectives, then explains how Qwen/Llama and LLaDA differ in practice even under the same conceptual training setup.
+
+\section{Task and Dataset}
+
+\subsection{Problem definition}
+We study \textbf{EEG-conditioned language decoding}. Given a window of EEG recordings during listening to spoken narrative, we train a model that predicts (generates) the corresponding transcript segment.
+
+\subsection{Dataset}
+The task uses \textbf{Le Petit Prince} EEG dataset hosted on OpenNeuro:
+\begin{itemize}[leftmargin=*]
+  \item OpenNeuro dataset: \href{https://openneuro.org/datasets/ds003643/versions/1.0.2}{\texttt{ds003643} v1.0.2}
+\end{itemize}
+
+\subsection{Local layout assumption}
+The training code expects a local dataset checkout under:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{./le\_petit\_dataset/ds005345-download/}
+\end{itemize}
+and uses per-run word timing tables from \texttt{annotation/} during alignment/backfill.
+
+\subsection{Dataset and artifacts: what exists, what it means, where it is used}
+This project uses the dataset in multiple \emph{representations}, each created for a specific downstream stage. Conceptually, the pipeline converts a raw multi-modal dataset (EEG + stimulus timing) into a set of synchronized \textbf{window-level training examples}.
+
+\subsubsection{Summary table}
+\begin{table}[h]
+\centering
+\scriptsize
+\begin{tabularx}{\linewidth}{@{}p{0.34\linewidth}X X@{}}
+\toprule
+\textbf{Artifact} & \textbf{Produced by} & \textbf{Consumed by} \\
+\midrule
+\path{preprocessed\_data/sub-XX/*.fif} & EEG preprocessing (external) & feature extraction \\
+\path{features/sub-XX/eeg\_embeddings.npy} & feature extraction & alignment; training dataset loader \\
+\path{features/sub-XX/window\_meta.csv} & feature extraction & alignment (adds labels); training dataset loader \\
+\path{aligned/.../segments.json} & alignment / backfill & training target text lookup; text evaluation \\
+\path{aligned/.../labels.npy} & alignment & training (window$\rightarrow$segment id) \\
+\path{aligned/.../llm\_embeddings.npy} & alignment & optional retrieval-style baselines/analysis \\
+\path{checkpoints/<strategy>/<tag>/} & training scripts & resume; evaluation \\
+\bottomrule
+\end{tabularx}
+\caption{Dataset-derived artifacts and how they flow through the pipeline.}
+\label{tab:data-artifacts}
+\end{table}
+
+\subsubsection{Raw dataset (OpenNeuro)}
+The OpenNeuro release provides the physiological recordings and stimulus/run structure. In our repository, we do not train directly on BIDS files; instead, we assume a preprocessing step has produced per-subject EEG files for downstream feature extraction.
+
+\subsubsection{Preprocessed EEG (\texttt{preprocessed\_data/})}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{What it contains}: per-subject folders \path{preprocessed_data/sub-XX/} with one or more \path{.fif} files.
+  \item \textbf{What it represents}: cleaned/standardized EEG epochs or continuous recordings in an analysis-friendly format.
+  \item \textbf{Where it is used}: input to \texttt{b2\_eeg\_feature\_extractor.py} (Step 1 in the runners).
+  \item \textbf{Why it exists}: separates domain-specific EEG cleaning from the modeling code, and makes feature extraction reproducible and fast.
+\end{itemize}
+
+\subsubsection{Window-level EEG features (\texttt{features/})}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{What it contains}: per subject \path{features/sub-XX/eeg_embeddings.npy} and \path{features/sub-XX/window_meta.csv}.
+  \item \textbf{What it represents}: each row is one window (2.0s with 0.5s step) mapped to \(\mathbf{z}\in\mathbb{R}^{128}\) (default), plus metadata such as \texttt{onset\_sec} and \texttt{run}.
+  \item \textbf{Where it is used}: read by \texttt{b2\_transcript\_aligner.py} during alignment, and ultimately by \texttt{EEGDecoderDataset} for SI/IT/LoRA training.
+  \item \textbf{Why it exists}: compresses EEG into a fixed-size representation that makes the EEG-to-prefix model size and training stable across backbones.
+\end{itemize}
+
+\subsubsection{Transcript timing tables (\texttt{le\_petit\_dataset/.../annotation/})}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{What it contains}: word-level onset/offset timing aligned to the audio stimulus for each task/run.
+  \item \textbf{Where it is used}: \texttt{b2\_transcript\_aligner.py} and \texttt{b2\_backfill\_segments.py} to build time-windowed transcript segments.
+  \item \textbf{Why it exists}: provides the temporal anchor that turns EEG windows into supervised examples without manual labeling.
+\end{itemize}
+
+\subsubsection{Task/run mapping (\texttt{task\_map.json})}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{What it contains}: a per-subject mapping from run indices to specific transcript timing files.
+  \item \textbf{Where it is used}: \texttt{b2\_transcript\_aligner.py} (and backfill) to select the correct transcript table per run.
+  \item \textbf{Why it exists}: prevents systematic label noise when subjects experienced runs in different orders.
+\end{itemize}
+
+\subsubsection{Aligned supervision (\texttt{aligned/})}
+Alignment is produced \emph{per backbone} because the pipeline optionally stores LLM hidden-state embeddings of segments for analysis/baselines.
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Key files} (per subject, per model tag):
+  \begin{itemize}[leftmargin=*]
+    \item \path{aligned/<model_tag>/sub-XX/<model_tag>/segments.json}: the list of transcript segments (text + onset + run + seg\_idx).
+    \item \path{aligned/<model_tag>/sub-XX/<model_tag>/labels.npy}: for each EEG window, an integer segment id \(y\) (or \(-1\) if unmatched).
+    \item \path{aligned/<model_tag>/sub-XX/<model_tag>/llm_embeddings.npy}: optional per-window LLM hidden-state embeddings (used for retrieval-style baselines/analysis).
+  \end{itemize}
+  \item \textbf{Where it is used}:
+  \begin{itemize}[leftmargin=*]
+    \item \textbf{SI/IT/LoRA training}: uses \textbf{segments.json + labels.npy} to fetch the \emph{target transcript text} for each window. The generation trainers do \emph{not} need \path{llm_embeddings.npy}.
+    \item \textbf{Retrieval-style evaluation/baselines}: can use \path{llm_embeddings.npy} to treat segments as points in an embedding space and score ranking metrics.
+  \end{itemize}
+  \item \textbf{Why it exists}: makes the supervision explicit and reusable. Once alignment is built, training can run repeatedly with different strategies/backbones without reprocessing EEG.
+\end{itemize}
+
+\subsubsection{Checkpoints and histories (\texttt{checkpoints/})}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{What it contains}: per-strategy, per-backbone folders with \path{history.json} plus best-model artifacts (decoder weights, and optionally LLM/LoRA states depending on the strategy).
+  \item \textbf{Where it is used}: resuming training, and evaluation scripts (\texttt{b2\_text\_evaluate.py}, \texttt{b2\_full\_evaluate.py}).
+  \item \textbf{Why it exists}: separates the learned EEG-to-prefix mapping (and adapters) from the immutable dataset artifacts.
+\end{itemize}
+
+\section{System Overview}
+
+\subsection{High-level stages}
+Conceptually, the pipeline is:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Windowing \& EEG feature extraction}: overlap-add windows (2.0s window, 0.5s step), compress to fixed \(D_{\mathrm{eeg}}\).
+  \item \textbf{Transcript segmentation}: build time-stamped text segments with the same stride.
+  \item \textbf{Alignment}: map each EEG window to a transcript segment label \(y\) within the same run.
+  \item \textbf{Training}: learn EEG-to-prefix conditioning for an LLM under SI / IT / LoRA(QLoRA).
+  \item \textbf{Evaluation}: generate text from EEG-conditioned prefixes; optionally evaluate retrieval-style variants.
+\end{enumerate}
+
+\subsection{Key representations}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{EEG features}: \(\mathbf{z}\in\mathbb{R}^{D_{\mathrm{eeg}}}\), default \(D_{\mathrm{eeg}}=128\).
+  \item \textbf{Transcript segments}: \(\{\texttt{text},\texttt{onset},\texttt{run},\texttt{seg\_idx}\}\).
+  \item \textbf{Aligned labels}: segment id \(y\) per EEG window.
+  \item \textbf{Prefix embeddings}: \(\mathbf{E}_{\mathrm{prefix}}\in\mathbb{R}^{P\times D_{\mathrm{lm}}}\), prepended to token embeddings.
+\end{itemize}
+
+\section{EEG Representation and Feature Design}
+
+\subsection{Windowing and features}
+EEG windows are extracted with:
+\begin{itemize}[leftmargin=*]
+  \item window length \(=2.0\)s,
+  \item step \(=0.5\)s (overlapping windows).
+\end{itemize}
+
+The feature pipeline supports:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Raw + PCA (default)}: flatten window \((C,T)\), standardize, PCA to \(D_{\mathrm{eeg}}=128\).
+  \item \textbf{Bandpower (optional)}: PSD bandpower across canonical bands, producing a compact spectral feature per channel.
+\end{itemize}
+
+\subsection{Why compression matters for training}
+Feature compression is not only for speed; it sets the effective capacity of the EEG conditioning module. Fixing \(D_{\mathrm{eeg}}=128\) ensures backbone-dependent scaling is dominated by \(D_{\mathrm{lm}}\) and prefix length \(P\), keeping comparisons across LLMs meaningful.
+
+\section{Transcript Segmentation and Alignment}
+
+\subsection{Segment construction}
+Transcript words with onset/offset times are grouped into overlapping segments that mirror EEG stride. Each segment is labeled by an onset time and a run id.
+
+\subsection{Window-to-segment assignment}
+Each EEG window has metadata \((\texttt{onset\_sec},\texttt{run})\). The alignment chooses, within the same run, the transcript segment whose onset is closest to the window onset. This yields label \(y\), used as supervision during training.
+
+\subsection{Why alignment quality matters}
+Alignment is the dominant source of supervision noise. A consistent run/condition map (per subject) prevents systematic mislabeling, which otherwise looks like irreducible error during training.
+
+\section{Architecture: EEG-to-Prefix Conditioning of LLMs}
+
+\subsection{Core idea}
+We map EEG features to a \textbf{continuous prefix} in the LLM hidden space rather than to discrete tokens. This supports any causal LM that accepts \texttt{inputs\_embeds} and avoids learning a discrete EEG codebook on limited data.
+
+\subsection{EEG-to-prefix module}
+The EEG-to-prefix module is an MLP:
+\[
+f_{\theta}:\mathbb{R}^{D_{\mathrm{eeg}}}\rightarrow\mathbb{R}^{P\cdot D_{\mathrm{lm}}},\quad
+\mathbf{z}\mapsto \mathrm{reshape}(\mathrm{MLP}(\mathbf{z}), (P,D_{\mathrm{lm}})).
+\]
+Default \(P=8\). Regularization (dropout) is used to reduce overfitting.
+
+\subsection{Conditioning and loss}
+Let \(\mathbf{E}_{\mathrm{tok}}\in\mathbb{R}^{T\times D_{\mathrm{lm}}}\) be token embeddings and \(\mathbf{E}_{\mathrm{prefix}}\in\mathbb{R}^{P\times D_{\mathrm{lm}}}\) the EEG prefix. The LLM input embeddings are concatenated:
+\[
+\mathbf{E}=[\mathbf{E}_{\mathrm{prefix}};\mathbf{E}_{\mathrm{tok}}]\in\mathbb{R}^{(P+T)\times D_{\mathrm{lm}}}.
+\]
+Training uses causal LM cross-entropy over transcript tokens; prefix positions are masked from the loss so the prefix learns only through its effect on downstream predictions.
+
+\subsection{End-to-end diagram}
+\begin{figure}[h]
+\centering
+\fitfigure{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners, align=center, inner sep=5pt, font=\small},
+  arrow/.style={-Latex, thick}
+]
+\node[box] (eeg) {EEG window\\(\(2.0\)s, step \(0.5\)s)};
+\node[box, right=1.2cm of eeg] (feat) {Feature extractor\\(Standardize + PCA)\\\(\mathbf{z}\in\mathbb{R}^{128}\)};
+\node[box, right=1.2cm of feat] (dec) {EEG-to-prefix MLP\\\(\mathbf{E}_{prefix}\in\mathbb{R}^{P\times D_{lm}}\)};
+\node[box, right=1.2cm of dec] (llm) {Causal LLM\\(Qwen/Llama/LLaDA)};
+\node[box, below=1.1cm of llm] (text) {Transcript tokens\\(target)};
+
+\draw[arrow] (eeg) -- (feat);
+\draw[arrow] (feat) -- (dec);
+\draw[arrow] (dec) -- node[above,align=center, font=\small]{prepend\\as embeddings} (llm);
+\draw[arrow] (text) -- node[right, font=\small]{cross-entropy} (llm);
+\end{tikzpicture}%
+}
+\caption{EEG-to-text decoding by prefix-conditioning a causal LLM.}
+\end{figure}
+
+\section{LLM Backbones: Architecture and Why It Matters}
+
+\subsection{What we rely on from the backbone}
+All backbones are decoder-only transformers. Prefix conditioning uses a minimal, shared surface:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Embedding interface}: ability to run the model with \texttt{inputs\_embeds} so we can prepend continuous prefixes.
+  \item \textbf{Self-attention stack}: propagates prefix information throughout the context.
+  \item \textbf{LM head logits}: dominates memory during training due to \(\texttt{batch}\times\texttt{seq\_len}\times|\mathcal{V}|\).
+  \item \textbf{Attention projections}: LoRA targets attention projection modules when available.
+\end{itemize}
+
+\subsection{Architecture variables that changed training}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Hidden size \(D_{\mathrm{lm}}\)}: sets prefix width and affects activations.
+  \item \textbf{Depth}: affects activation memory and LoRA adapter count.
+  \item \textbf{Wrapper/compatibility}: nonstandard wrappers may break common loading/tie-weights utilities.
+  \item \textbf{Quantization support}: determines whether QLoRA is required to fit large models.
+\end{itemize}
+
+\subsection{Per-backbone notes}
+\subsubsection{Qwen/Qwen3-1.7B}
+Moderate-scale backbone. SI is stable; IT is feasible with careful accumulation; LoRA is effective without quantization in typical VRAM budgets.
+
+\subsubsection{Llama-3.2-1B}
+Comparable scale and transformer decomposition for our usage. Enables controlled comparisons under the same prefix conditioning and LoRA targeting.
+
+\subsubsection{LLaDA-8B-Base}
+8B-scale backbone pushes training into a memory-limited regime. Micro-batch often must be 1, max sequence length reduced, and QLoRA becomes enabling for adapter training. Wrapper compatibility requires extra loading safeguards.
+
+\section{Training Regimes}
+
+\subsection{Common objective}
+All regimes optimize EEG-conditioned next-token prediction on aligned transcript segments, using causal LM cross-entropy. Differences are in which parameters are trainable.
+
+\subsection{SI (Straight Inference): frozen backbone}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Trainable}: EEG-to-prefix module only.
+  \item \textbf{Why}: stable, parameter-efficient, and less prone to overfitting on limited EEG data.
+  \item \textbf{Cost driver}: logits memory still scales with max sequence length.
+\end{itemize}
+
+\subsection{IT (Instruction Tuning): full fine-tuning}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Trainable}: EEG-to-prefix module + full backbone.
+  \item \textbf{Why}: allows the LLM to adapt internal attention/MLP computations to interpret prefixes.
+  \item \textbf{Downside}: highest activation + optimizer-state cost; can be fragile at 8B scale.
+\end{itemize}
+
+\subsection{LoRA / QLoRA: adapter fine-tuning}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Trainable}: EEG-to-prefix module + LoRA adapters (base frozen).
+  \item \textbf{Why}: adds controlled capacity with far lower memory than IT.
+  \item \textbf{QLoRA}: quantizes base weights (e.g., 4-bit) to make large backbones feasible.
+\end{itemize}
+
+\section{Model-Specific Pipeline Adaptations}
+
+\subsection{Grounding scripts}
+This section is grounded in:
+\begin{itemize}[leftmargin=*]
+  \item \texttt{qwen\_llama\_training/run\_b2\_pipeline\_qwen\_llama.sh}
+  \item \texttt{llada\_training/run\_b2\_pipeline\_llada\_subset.sh}
+\end{itemize}
+
+\subsection{Qwen + Llama runner}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Parallelism}: one GPU per backbone to isolate memory usage.
+  \item \textbf{Regimes enabled}: IT and LoRA are typically enabled because the backbones are small enough.
+  \item \textbf{Early stopping}: exposed at runner level to limit overfitting on small EEG datasets.
+  \item \textbf{Shared sequence settings}: consistent max sequence length for comparability.
+\end{itemize}
+
+\subsection{LLaDA-8B subset runner}
+Key constraints and resulting adaptations (as visible in the runner defaults):
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Global GPU visibility}: exports \texttt{CUDA\_VISIBLE\_DEVICES} early so child processes inherit the intended device set.
+  \item \textbf{Alignment tuned for scale}: prefers 8-bit and \texttt{embed\_batch\_size=1} during embedding extraction.
+  \item \textbf{SI tuned for memory}: \texttt{SI\_BATCH\_SIZE=1}, \texttt{SI\_ACCUM=32}, and reduced \texttt{MAX\_SEQ\_LEN} (default 192).
+  \item \textbf{IT disabled by default}: full fine-tuning is expensive and unstable for 8B on limited EEG data; if enabled, it further reduces \texttt{IT\_MAX\_SEQ\_LEN} (default 128) and uses memory-saving optimizers.
+  \item \textbf{QLoRA enabled}: \texttt{ENABLE\_LORA=1} with QLoRA to make adaptation feasible.
+  \item \textbf{Loader tradeoffs}: \texttt{NUM\_WORKERS=0} to reduce CPU overhead in a GPU-bottleneck regime.
+\end{itemize}
+
+\subsection{Backbone-driven safeguards (script-level)}
+Across alignment and training scripts, safeguards exist to handle wrapper differences:
+\begin{itemize}[leftmargin=*]
+  \item compatibility shims for model loading/weight tying,
+  \item conservative fallbacks when automatic device mapping fails,
+  \item loss computation fallback when wrappers do not return \texttt{loss},
+  \item dtype/scaler logic to avoid invalid fp16/bf16 paths.
+\end{itemize}
+
+\section{What is Happening in Each Model (Qwen vs Llama)}
+
+\subsection{Key point: Qwen and Llama share the same training algorithm here}
+Within \texttt{qwen\_llama\_training/}, Qwen and Llama are trained through the \textbf{same} three trainers (\texttt{b2\_train\_SI.py}, \texttt{b2\_train\_IT.py}, \texttt{b2\_train\_LoRA.py}) and the \textbf{same} model/loss definitions (\texttt{b2\_model.py}). The practical differences you observe in results come from backbone properties (tokenizer, hidden size, depth, pretrained distribution), not from separate Qwen- vs Llama-specific code paths.
+
+\subsection{End-to-end data flow is the same for both backbones}
+For both Qwen and Llama, the runner orchestrates:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{EEG features}: \texttt{b2\_eeg\_feature\_extractor.py} produces \path{features/sub-XX/eeg_embeddings.npy}.
+  \item \textbf{Alignment + segment building}: \texttt{b2\_transcript\_aligner.py} builds time-stamped segments from \texttt{task\_map.json} and labels each EEG window with a segment id, writing:\\
+  \path{aligned/<model_tag>/sub-XX/<model_tag>/{segments.json,labels.npy}}.
+  \item \textbf{Training supervision}: training uses the segment id to fetch the \textbf{target text} from \path{segments.json}. The generation trainers do \emph{not} train on the precomputed \path{llm_embeddings.npy}; that artifact is mainly useful for analysis/retrieval-style baselines.
+  \item \textbf{Prefix-conditioning training}: the EEG-to-prefix MLP produces \(\mathbf{E}_{\mathrm{prefix}}\) which is prepended (as embeddings) to the token embeddings before calling the causal LM.
+  \item \textbf{Evaluation}: \texttt{b2\_text\_evaluate.py} (and \texttt{b2\_full\_evaluate.py}) generate text from EEG-conditioned prefixes and compute text similarity metrics.
+\end{enumerate}
+
+\subsection{The actual training that happens (shared across Qwen and Llama)}
+All three training strategies optimize the same objective: \textbf{EEG-conditioned next-token prediction} over the aligned transcript segment text.
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Prefix computation}: for EEG features \(\mathbf{z}\in\mathbb{R}^{128}\), the decoder outputs \(\mathbf{E}_{\mathrm{prefix}}\in\mathbb{R}^{P\times D_{\mathrm{lm}}}\).
+  \item \textbf{Embedding concatenation}: the model forms \([\mathbf{E}_{\mathrm{prefix}};\mathbf{E}_{\mathrm{tok}}]\) and runs the causal LM using \texttt{inputs\_embeds}.
+  \item \textbf{Loss masking}: labels for prefix positions are set to \(-100\) so the cross-entropy loss is computed only on real transcript tokens; the prefix learns indirectly by changing token predictions.
+  \item \textbf{Robustness}: if a backbone wrapper does not return \texttt{loss}, the code computes cross-entropy manually from logits to keep the training objective identical.
+\end{itemize}
+
+\subsection{SI vs IT vs LoRA: what changes per strategy}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{SI (\texttt{b2\_train\_SI.py})}: The LLM is \textbf{frozen}. Only the EEG-to-prefix decoder is trained. This is the most parameter-efficient and typically the most stable regime on limited EEG data.
+  \item \textbf{IT (\texttt{b2\_train\_IT.py})}: The LLM is \textbf{unfrozen} and trained jointly with the prefix decoder. This provides maximum adaptation capacity but is the most memory-intensive and most sensitive to optimization choices.
+  \item \textbf{LoRA/QLoRA (\texttt{b2\_train\_LoRA.py})}: The base LLM weights remain \textbf{frozen}; LoRA adapters (typically on attention projections \texttt{q\_proj,k\_proj,v\_proj,o\_proj}) are trained alongside the prefix decoder. QLoRA additionally quantizes the base model weights (used primarily for the 8B backbone).
+\end{itemize}
+
+\subsection{What differs between Qwen and Llama in practice (even with identical code)}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Tokenizer behavior}: segment text can map to different token counts, affecting effective context length and loss dynamics for the same \texttt{max\_seq\_len}.
+  \item \textbf{Hidden size \(D_{\mathrm{lm}}\)}: changes the prefix width and the output dimensionality of the EEG-to-prefix decoder. The scripts infer this from the loaded model, so the decoder automatically matches each backbone.
+  \item \textbf{Throughput and memory}: even at similar parameter counts, attention/MLP implementations can yield different step times and stable micro-batch sizes.
+  \item \textbf{Pretraining distribution}: affects how ``willing'' the model is to follow a short continuous prefix; this can change how quickly SI converges and how much IT/LoRA helps.
+\end{itemize}
+
+\subsection{Per-file map of \texttt{qwen\_llama\_training/} (relevant to training)}
+\begin{itemize}[leftmargin=*]
+  \item \texttt{b2\_model.py}: dataset (\texttt{EEGDecoderDataset}), prefix decoder (\texttt{EEGPrefixDecoder}), and the shared LM loss (\texttt{decoder\_lm\_loss}).
+  \item \texttt{b2\_eeg\_feature\_extractor.py}: EEG windowing + PCA/bandpower features; produces feature artifacts under \path{features/}.
+  \item \texttt{b2\_transcript\_aligner.py}: builds segments from transcripts, aligns EEG windows to segments, and writes \texttt{aligned/}.
+  \item \texttt{b2\_backfill\_segments.py}: repairs missing \texttt{segments.json} without recomputing LLM embeddings.
+  \item \texttt{b2\_train\_SI.py}: trains prefix decoder with frozen LLM (SI).
+  \item \texttt{b2\_train\_IT.py}: trains prefix decoder + full LLM (IT), with optional bitsandbytes optimizers.
+  \item \texttt{b2\_train\_LoRA.py}: trains prefix decoder + LoRA adapters (and supports QLoRA).
+  \item \texttt{b2\_text\_evaluate.py}: generates text from EEG prefixes and computes text metrics.
+  \item \texttt{b2\_full\_evaluate.py}: evaluates SI/IT/LoRA checkpoints end-to-end (decoder + optional LLM/LoRA state).
+  \item \texttt{run\_b2\_pipeline\_qwen\_llama.sh}: runner that orchestrates the above for Qwen and Llama (parallel GPUs, optional early stopping).
+\end{itemize}
+
+\subsection{How LLaDA training differs from Qwen/Llama (what changes and why)}
+The \texttt{llada\_training/} folder implements the \emph{same} conceptual model (EEG-to-prefix conditioning) and the \emph{same} three strategy families (SI/IT/LoRA), but introduces \textbf{scale-driven engineering changes} to make an 8B backbone feasible and stable.
+
+\subsubsection{Backbone scale pushes training into a memory-limited regime}
+Compared to 1--2B class backbones, LLaDA-8B increases both activation footprint and (critically) the logits footprint. In practice, this shifts training to:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{micro-batch size \(=1\)} with \textbf{large gradient accumulation} to maintain a usable effective batch;
+  \item \textbf{shorter default sequence lengths} to reduce logits/activation memory;
+  \item \textbf{QLoRA as the default adaptation path} for LoRA-style tuning.
+\end{itemize}
+These defaults are visible directly in \texttt{run\_b2\_pipeline\_llada\_subset.sh} (e.g., \texttt{SI\_BATCH\_SIZE=1}, \texttt{SI\_ACCUM=32}, \texttt{MAX\_SEQ\_LEN=192}, \texttt{IT\_MAX\_SEQ\_LEN=128}, \texttt{NUM\_WORKERS=0}).
+
+\subsubsection{Alignment (LLM embedding extraction) is more conservative}
+The aligner in \texttt{llada\_training/b2\_transcript\_aligner.py} explicitly treats LLaDA differently:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Avoids accelerate auto-sharding for LLaDA}: it bypasses the \texttt{device\_map="auto"} path due to wrapper incompatibilities and uses deterministic placement.
+  \item \textbf{Prefers 8-bit loading} for LLaDA segment embedding extraction: \texttt{--prefer\_8bit} is commonly used, and \texttt{embed\_batch\_size} is reduced (often \(=1\)) to avoid OOM.
+  \item \textbf{Layer-index clamping}: requested hidden-state layers are clamped to model depth to avoid invalid indices when backbones differ.
+\end{itemize}
+This is a direct response to the 8B scale and wrapper behavior: alignment is an offline step, so we trade throughput for reliability and memory safety.
+
+\subsubsection{Training scripts add LLaDA-specific robustness}
+While the training objective is unchanged, the LLaDA scripts incorporate practical safeguards that are rarely needed for Qwen/Llama:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Compatibility shim}: \texttt{llada\_training/b2\_llada\_compat.py} patches tied-weight helper expectations during loading to tolerate remote wrapper differences.
+  \item \textbf{Explicit \texttt{use\_cache=False}}: multiple scripts ensure the config exposes \texttt{use\_cache} and set it to false to avoid forward-path crashes under checkpointing/PEFT.
+  \item \textbf{Optimizer-state containment}: IT uses 8-bit Adam when available to reduce optimizer-state memory pressure.
+  \item \textbf{QLoRA path}: LoRA training supports 4-bit NF4 quantization of the base model plus LoRA adapters, which is the enabling modification for 8B-scale adaptation on limited VRAM.
+\end{itemize}
+
+\subsubsection{Default experiment policy differs: IT is optional for LLaDA}
+In \texttt{run\_b2\_pipeline\_llada\_subset.sh}, \textbf{IT is disabled by default} (\texttt{ENABLE\_IT=0}) while \textbf{LoRA is enabled} (\texttt{ENABLE\_LORA=1}). This reflects a practical stance: on limited EEG data, full fine-tuning is the most expensive and least stable regime at 8B scale, whereas LoRA/QLoRA provides a controllable adaptation capacity with manageable memory.
+
+\section{Evaluation}
+
+\subsection{Generation evaluation}
+We evaluate EEG-conditioned generation by producing text from EEG-conditioned prefixes and comparing to aligned transcript targets using text similarity metrics (e.g., ROUGE/BLEU; optionally METEOR).
+
+\subsection{Retrieval evaluation (optional)}
+When using embedding-style variants, we evaluate ranking quality with top-$k$ accuracy and MRR.
+
+\section{Appendix: Reproducibility Command Templates}
+
+\subsection{Qwen + Llama runner}
+\begin{verbatim}
+cd qwen_llama_training
+bash run_b2_pipeline_qwen_llama.sh
+\end{verbatim}
+
+\subsection{LLaDA-8B subset runner}
+\begin{verbatim}
+cd llada_training
+SUBJECTS="sub-01 sub-02 sub-03" bash run_b2_pipeline_llada_subset.sh
+\end{verbatim}
+
+\end{document}
