@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Retrieval Results Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Sticky Header with Dropdowns -->
+        <header class="sticky-header">
+            <div class="header-content">
+                <h1>Retrieval Results Dashboard</h1>
+                <div class="controls">
+                    <div class="dropdown-group">
+                        <label for="modelSelect">Model:</label>
+                        <select id="modelSelect">
+                            <option value="qwen">Qwen (1.7B)</option>
+                            <option value="llama">Llama (3.2-1B)</option>
+                            <option value="llada">LLaDA (8B)</option>
+                        </select>
+                    </div>
+                    <div class="dropdown-group">
+                        <label for="methodSelect">Method:</label>
+                        <select id="methodSelect">
+                            <option value="SI">Straight Inference (SI)</option>
+                            <option value="IT">Instruction Tuning (IT)</option>
+                            <option value="LoRA">LoRA</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <main class="results-section">
+            <!-- Ground Truth Section -->
+            <section class="ground-truth-section">
+                <h2>Ground Truth</h2>
+                <div class="ground-truth-box" id="groundTruth">
+                    <p>Loading...</p>
+                </div>
+            </section>
+
+            <!-- Metrics Section -->
+            <section class="metrics-section">
+                <div class="metric-card">
+                    <h3>Top-5 Score</h3>
+                    <p class="metric-value" id="top5Score">--</p>
+                </div>
+                <div class="metric-card">
+                    <h3>Top-10 Score</h3>
+                    <p class="metric-value" id="top10Score">--</p>
+                </div>
+                <div class="metric-card">
+                    <h3>Top-50 Score</h3>
+                    <p class="metric-value" id="top50Score">--</p>
+                </div>
+                <div class="metric-card">
+                    <h3>MRR</h3>
+                    <p class="metric-value" id="mrrValue">--</p>
+                </div>
+            </section>
+
+            <!-- Top 5 Retrieval Results -->
+            <section class="retrieval-section">
+                <h2>Top 5 Retrieved Sentences</h2>
+                <div class="retrieval-list" id="top5Results">
+                    <p>Loading...</p>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
