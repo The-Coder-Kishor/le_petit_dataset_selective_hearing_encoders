@@ -1,0 +1,83 @@
+{
+  "strategy": "SI",
+  "checkpoint_dir": "checkpoints/SI/llada_8b",
+  "checkpoint_file": "checkpoints/SI/llada_8b/best_model.pt",
+  "model_name": "GSAI-ML/LLaDA-8B-Base",
+  "aligned_dir": "aligned/llada_8b",
+  "split": "test",
+  "n": 6474,
+  "retrieval": {
+    "top1": 0.000463,
+    "top5": 0.000927,
+    "top10": 0.001699,
+    "top50": 0.009113,
+    "mrr": 0.001773
+  },
+  "retrieval_report": {
+    "r@1": 0.000463,
+    "r@5": 0.000927,
+    "r@10": 0.001699,
+    "r@50": 0.009113,
+    "mrr": 0.001773
+  },
+  "gen_args": {
+    "batch_size": 8,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 0,
+    "sample_count": 3
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 2684,
+      "eeg_preview": [
+        20.3833,
+        0.4107,
+        19.3163,
+        -21.4085,
+        5.1457,
+        3.0606,
+        -20.203,
+        4.3638
+      ],
+      "reference": "\u6211 \u53ea\u5f97 \u8fc1\u5c31 \u4ed6 \u7684",
+      "prediction": "\u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891"
+    },
+    {
+      "index": 1,
+      "label": 997,
+      "eeg_preview": [
+        -120.2113,
+        -52.9093,
+        -8.614,
+        20.746,
+        -4.4369,
+        22.9157,
+        12.9651,
+        19.8642
+      ],
+      "reference": "\u9053 \u5f53 \u4eba\u4eec \u5411 \u6211 \u6b22\u547c",
+      "prediction": "\u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 V V V V V V V V V V V V V V V V V V V V V V V"
+    },
+    {
+      "index": 2,
+      "label": 4288,
+      "eeg_preview": [
+        -81.9883,
+        -18.8219,
+        19.0436,
+        -72.6177,
+        -35.3791,
+        -1.9302,
+        30.0594,
+        25.5598
+      ],
+      "reference": "\u8fd8 \u6ca1\u6709 \u5de1\u89c6 \u8fc7 \u6211",
+      "prediction": "\u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891  \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891 \u89c6\u9891"
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "strategy": "IT",
+  "checkpoint_dir": "checkpoints/SI/llama3.2_1b",
+  "checkpoint_file": "checkpoints/SI/llama3.2_1b/best_model.pt",
+  "model_name": "meta-llama/Llama-3.2-1B",
+  "aligned_dir": "aligned/llama3.2_1b",
+  "split": "test",
+  "subjects": null,
+  "n": 100,
+  "retrieval": {
+    "top1": 0.0,
+    "top5": 0.0,
+    "top10": 0.0,
+    "top50": 0.0,
+    "mrr": 0.000331
+  },
+  "retrieval_report": {
+    "r@1": 0.0,
+    "r@5": 0.0,
+    "r@10": 0.0,
+    "r@50": 0.0,
+    "mrr": 0.000331
+  },
+  "text_metrics": {
+    "rouge1": 0.0,
+    "rouge2": 0.0,
+    "rougeL": 0.0,
+    "rougeLsum": 0.0,
+    "sacrebleu": 0.301449,
+    "exact_match": 0.0,
+    "token_f1": 0.065273,
+    "avg_pred_len": 35.66,
+    "avg_ref_len": 5.32,
+    "length_ratio": 6.703008
+  },
+  "gen_args": {
+    "batch_size": 32,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 100,
+    "sample_count": 2
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 3827,
+      "eeg_preview": [
+        -115.212,
+        -7.6697,
+        7.5356,
+        -100.8437,
+        1.901,
+        -14.3384,
+        -12.3336,
+        -18.099
+      ],
+      "reference": "\u4f46 \u8fd9 \u5e76 \u6ca1\u6709 \u4f7f \u6211 \u5bf9 \u4ed6\u4eec",
+      "prediction": "\u7b14 \u6211 \u4e0d\u80fd \u753b \u4e86 \u6211 \u4eec \u5f53\u524d \u4f4d\u7f6e \u4e0a \u518d \u6ca1\u6709 \u4ec0\u4e48 \u538b\u529b \u65f6\u5019 \u6211 \u4eec \u518d \u7ee7\u884c \u8fd9 \u4e00 \u8def \u53ea\u6709 \u8fd9 \u4e00 \u8def \u80fd\u591f \u5426\u80fd \u4f7f \u6211 \u4eec \u80fd"
+    },
+    {
+      "index": 1,
+      "label": 2868,
+      "eeg_preview": [
+        96.7389,
+        -23.0428,
+        -46.634,
+        -29.8946,
+        9.3028,
+        10.358,
+        -16.4871,
+        -23.9582
+      ],
+      "reference": "\u9053 \u5982\u679c \u6211 \u547d\u4ee4 \u4e00 \u4e2a",
+      "prediction": "\u60f3\u6cd5 \u662f \u81f3\u4e8e \u8be5 \u98de\u673a \u6210\u4e86 \u4e00 \u79cd \u5fe7\u8651 \u4f46 \u6211 \u6ca1\u6709 \u80fd\u591f \u5efa\u7acb \u4e00 \u4e2a \u53ef\u9760 \u7684 \u5efa\u7b51 \u6216 \u4ed8\u51fa \u4e00 \u4e2a \u53ef\u4ee5 \u8bbf\u4f1a \u7684 \u5730\u65b9 \u7684 \u5de5\u4f5c \u56e0\u6b64"
+    }
+  ]
+}

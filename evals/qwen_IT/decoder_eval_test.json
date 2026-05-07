@@ -1,0 +1,80 @@
+{
+  "strategy": "IT",
+  "checkpoint_dir": "checkpoints/IT/qwen3_1.7b",
+  "checkpoint_file": "checkpoints/IT/qwen3_1.7b/best_model.pt",
+  "model_name": "Qwen/Qwen3-1.7B",
+  "aligned_dir": "aligned/qwen3_1.7b",
+  "split": "test",
+  "subjects": null,
+  "n": 100,
+  "retrieval": {
+    "top1": 0.0,
+    "top5": 0.0,
+    "top10": 0.0,
+    "top50": 0.007812,
+    "mrr": 0.000371
+  },
+  "retrieval_report": {
+    "r@1": 0.0,
+    "r@5": 0.0,
+    "r@10": 0.0,
+    "r@50": 0.007812,
+    "mrr": 0.000371
+  },
+  "text_metrics": {
+    "rouge1": 0.0,
+    "rouge2": 0.0,
+    "rougeL": 0.0,
+    "rougeLsum": 0.0,
+    "sacrebleu": 0.423259,
+    "exact_match": 0.0,
+    "token_f1": 0.061944,
+    "avg_pred_len": 23.74,
+    "avg_ref_len": 5.32,
+    "length_ratio": 4.462406
+  },
+  "gen_args": {
+    "batch_size": 32,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 100,
+    "sample_count": 2
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 3827,
+      "eeg_preview": [
+        -115.212,
+        -7.6697,
+        7.5356,
+        -100.8437,
+        1.901,
+        -14.3384,
+        -12.3336,
+        -18.099
+      ],
+      "reference": "\u4f46 \u8fd9 \u5e76 \u6ca1\u6709 \u4f7f \u6211 \u5bf9 \u4ed6\u4eec",
+      "prediction": "\ufffd\ufffd\u4fbf \u5728 \u4ec0\u4e48 \u5730\u65b9 \u4f60 \u8981 \u628a \u4f60 \u7684 \u5c0f \u7f8a \u5e26\u5230 \u54ea\u91cc \u53bb \u4ed6 \u6c89\u601d \u4e86 \u4e00\u4f1a\u513f \u7136\u540e \u56de\u7b54 \u6211"
+    },
+    {
+      "index": 1,
+      "label": 2868,
+      "eeg_preview": [
+        96.7389,
+        -23.0428,
+        -46.634,
+        -29.8946,
+        9.3028,
+        10.358,
+        -16.4871,
+        -23.9582
+      ],
+      "reference": "\u9053 \u5982\u679c \u6211 \u547d\u4ee4 \u4e00 \u4e2a",
+      "prediction": "\ufffd \u8981 \u7b49\u5230 \u4ec0\u4e48 \u65f6\u5019 \u5462 \u55ef \u56fd\u738b \u5728 \u56de\u7b54 \u4e4b\u524d \u9996\u5148 \u7ffb\u9605 \u4e86 \u4e00 \u672c \u539a\u539a \u7684 \u65e5\u5386 \u5634\u91cc \u6162"
+    }
+  ]
+}

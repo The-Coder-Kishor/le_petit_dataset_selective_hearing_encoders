@@ -1,0 +1,80 @@
+{
+  "strategy": "SI",
+  "checkpoint_dir": "checkpoints/SI/qwen3_1.7b",
+  "checkpoint_file": "checkpoints/SI/qwen3_1.7b/best_model.pt",
+  "model_name": "Qwen/Qwen3-1.7B",
+  "aligned_dir": "aligned/qwen3_1.7b",
+  "split": "test",
+  "subjects": null,
+  "n": 100,
+  "retrieval": {
+    "top1": 0.0,
+    "top5": 0.0,
+    "top10": 0.0,
+    "top50": 0.007812,
+    "mrr": 0.00043
+  },
+  "retrieval_report": {
+    "r@1": 0.0,
+    "r@5": 0.0,
+    "r@10": 0.0,
+    "r@50": 0.007812,
+    "mrr": 0.00043
+  },
+  "text_metrics": {
+    "rouge1": 0.0,
+    "rouge2": 0.0,
+    "rougeL": 0.0,
+    "rougeLsum": 0.0,
+    "sacrebleu": 0.184902,
+    "exact_match": 0.0,
+    "token_f1": 0.052595,
+    "avg_pred_len": 22.5,
+    "avg_ref_len": 5.32,
+    "length_ratio": 4.229323
+  },
+  "gen_args": {
+    "batch_size": 32,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 100,
+    "sample_count": 2
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 3827,
+      "eeg_preview": [
+        -115.212,
+        -7.6697,
+        7.5356,
+        -100.8437,
+        1.901,
+        -14.3384,
+        -12.3336,
+        -18.099
+      ],
+      "reference": "\u4f46 \u8fd9 \u5e76 \u6ca1\u6709 \u4f7f \u6211 \u5bf9 \u4ed6\u4eec",
+      "prediction": "\ufffd\ufffd \u753b \u4e00 \u53ea \u7cbe\u7075 \u662f \u4e0d \u662f \u753b \u5f97 \u597d \u554a \u5c0f\u738b\u5b50 \u4f60 \u771f\u662f \u753b \u5f97 \u5f88\u597d \u753b \u5f97 \u5f88\u597d \u753b \u5f97 \u5f88\u597d"
+    },
+    {
+      "index": 1,
+      "label": 2868,
+      "eeg_preview": [
+        96.7389,
+        -23.0428,
+        -46.634,
+        -29.8946,
+        9.3028,
+        10.358,
+        -16.4871,
+        -23.9582
+      ],
+      "reference": "\u9053 \u5982\u679c \u6211 \u547d\u4ee4 \u4e00 \u4e2a",
+      "prediction": "\u4e2a \u7231 \u865a\u8363 \u800c \u53c8 \u559c\u6b22 \u6709\u8da3 \u7684 \u5c0f\u5bb6\u4f19 \u95ee \u9053 \u965b\u4e0b \u559c\u6b22 \u4ec0\u4e48 \u8bf7\u5141\u8bb8 \u6211 \u4e3a \u965b\u4e0b \u753b \u4e00\u5e45 \u8fd9\u6837 \u7684 \u5c0f"
+    }
+  ]
+}

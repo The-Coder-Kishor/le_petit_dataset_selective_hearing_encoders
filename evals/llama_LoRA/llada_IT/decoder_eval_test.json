@@ -1,0 +1,83 @@
+{
+  "strategy": "IT",
+  "checkpoint_dir": "checkpoints/IT/llada_8b",
+  "checkpoint_file": "checkpoints/IT/llada_8b/best_model.pt",
+  "model_name": "GSAI-ML/LLaDA-8B-Base",
+  "aligned_dir": "aligned/llada_8b",
+  "split": "test",
+  "n": 2158,
+  "retrieval": {
+    "top1": 0.0,
+    "top5": 0.000463,
+    "top10": 0.000927,
+    "top50": 0.007878,
+    "mrr": 0.001245
+  },
+  "retrieval_report": {
+    "r@1": 0.0,
+    "r@5": 0.000463,
+    "r@10": 0.000927,
+    "r@50": 0.007878,
+    "mrr": 0.001245
+  },
+  "gen_args": {
+    "batch_size": 8,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 0,
+    "sample_count": 3
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 959,
+      "eeg_preview": [
+        -215.2809,
+        37.0484,
+        62.9264,
+        -60.4227,
+        -81.6952,
+        -19.7916,
+        -61.8775,
+        14.9353
+      ],
+      "reference": "\u7684 \u4eba \u4e00 \u89c1\u5230 \u5c0f\u738b\u5b50",
+      "prediction": "\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8 \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8 \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c"
+    },
+    {
+      "index": 1,
+      "label": 598,
+      "eeg_preview": [
+        90.2493,
+        -1.3598,
+        -50.5592,
+        66.694,
+        61.2682,
+        27.9118,
+        27.787,
+        14.406
+      ],
+      "reference": "\u8981 \u592a\u9633 \u843d\u5c71 \u4e0d\u8fc7",
+      "prediction": "\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8 \u56db\u5341\u4e09\u5341\u4e09\u5341\u4e09\u5341\u4e09\u5341\u4e09\u5341\u4e09\u5341\u4e09\u5341\u4e09 \u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8"
+    },
+    {
+      "index": 2,
+      "label": 4491,
+      "eeg_preview": [
+        -53.3649,
+        -76.8629,
+        32.6113,
+        -2.6658,
+        -3.6972,
+        -6.8488,
+        -23.0021,
+        -33.6219
+      ],
+      "reference": "\u53e3 \u6c14 \u5c31 \u79bb\u5f00 \u4e86 \u6211 \u6d3e",
+      "prediction": "\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8 \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8\u632a\u52a8 \u4e00\u822c \u4e00\u822c \u4e00\u822c \u4e00\u822c"
+    }
+  ]
+}

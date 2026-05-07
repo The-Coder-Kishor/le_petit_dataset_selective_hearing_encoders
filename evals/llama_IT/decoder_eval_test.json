@@ -1,0 +1,80 @@
+{
+  "strategy": "IT",
+  "checkpoint_dir": "checkpoints/IT/llama3.2_1b",
+  "checkpoint_file": "checkpoints/IT/llama3.2_1b/best_model.pt",
+  "model_name": "meta-llama/Llama-3.2-1B",
+  "aligned_dir": "aligned/llama3.2_1b",
+  "split": "test",
+  "subjects": null,
+  "n": 100,
+  "retrieval": {
+    "top1": 0.0,
+    "top5": 0.0,
+    "top10": 0.0,
+    "top50": 0.0,
+    "mrr": 0.000268
+  },
+  "retrieval_report": {
+    "r@1": 0.0,
+    "r@5": 0.0,
+    "r@10": 0.0,
+    "r@50": 0.0,
+    "mrr": 0.000268
+  },
+  "text_metrics": {
+    "rouge1": 0.0,
+    "rouge2": 0.0,
+    "rougeL": 0.0,
+    "rougeLsum": 0.0,
+    "sacrebleu": 0.155356,
+    "exact_match": 0.0,
+    "token_f1": 0.059035,
+    "avg_pred_len": 33.04,
+    "avg_ref_len": 5.32,
+    "length_ratio": 6.210526
+  },
+  "gen_args": {
+    "batch_size": 32,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 100,
+    "sample_count": 2
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 3827,
+      "eeg_preview": [
+        -115.212,
+        -7.6697,
+        7.5356,
+        -100.8437,
+        1.901,
+        -14.3384,
+        -12.3336,
+        -18.099
+      ],
+      "reference": "\u4f46 \u8fd9 \u5e76 \u6ca1\u6709 \u4f7f \u6211 \u5bf9 \u4ed6\u4eec",
+      "prediction": "\u60a8 \u662f \u60a8 \u7684 \u661f\u7403 \u4e0a \u552f\u4e00 \u7684 \u4eba \u5440 \u8ba9 \u6211 \u9ad8\u5174 \u5427 \u8bf7 \u4f60 \u8fd8\u662f \u6765 \u94a6\u4f69 \u6211 \u5427 \u5c0f\u738b\u5b50 \u8f7b\u8f7b \u5730 \u7528 \u624b \u6307 \u7740 \u4ed6 \u7684 \u884c\u661f \u548c \u5176\u4ed6 \u7684"
+    },
+    {
+      "index": 1,
+      "label": 2868,
+      "eeg_preview": [
+        96.7389,
+        -23.0428,
+        -46.634,
+        -29.8946,
+        9.3028,
+        10.358,
+        -16.4871,
+        -23.9582
+      ],
+      "reference": "\u9053 \u5982\u679c \u6211 \u547d\u4ee4 \u4e00 \u4e2a",
+      "prediction": "\u865a\u8363 \u7684 \u4eba \u53ea \u542c \u5f97 \u8fdb \u8d5e\u7f8e \u7684 \u8bdd \u4ed6 \u95ee \u5c0f\u738b\u5b50 \u9053 \u4f60 \u771f\u7684 \u94a6\u4f69 \u6211 \u5417 \u94a6\u4f69 \u662f \u4ec0\u4e48 \u610f\u601d \u94a6\u4f69 \u561b \u5c31\u662f \u627f\u8ba4 \u6211 \u662f \u661f\u7403"
+    }
+  ]
+}

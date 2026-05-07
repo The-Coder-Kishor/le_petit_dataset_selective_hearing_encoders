@@ -1,0 +1,80 @@
+{
+  "strategy": "LORA",
+  "checkpoint_dir": "checkpoints/LoRA/llama3.2_1b",
+  "checkpoint_file": "checkpoints/LoRA/llama3.2_1b/best_model.pt",
+  "model_name": "meta-llama/Llama-3.2-1B",
+  "aligned_dir": "aligned/llama3.2_1b",
+  "split": "test",
+  "subjects": null,
+  "n": 100,
+  "retrieval": {
+    "top1": 0.0,
+    "top5": 0.0,
+    "top10": 0.0,
+    "top50": 0.015625,
+    "mrr": 0.000544
+  },
+  "retrieval_report": {
+    "r@1": 0.0,
+    "r@5": 0.0,
+    "r@10": 0.0,
+    "r@50": 0.015625,
+    "mrr": 0.000544
+  },
+  "text_metrics": {
+    "rouge1": 0.0,
+    "rouge2": 0.0,
+    "rougeL": 0.0,
+    "rougeLsum": 0.0,
+    "sacrebleu": 0.161159,
+    "exact_match": 0.0,
+    "token_f1": 0.068583,
+    "avg_pred_len": 33.91,
+    "avg_ref_len": 5.32,
+    "length_ratio": 6.37406
+  },
+  "gen_args": {
+    "batch_size": 32,
+    "max_new_tokens": 64,
+    "num_beams": 1,
+    "do_sample": false,
+    "temperature": 0.8,
+    "top_p": 0.95,
+    "limit": 100,
+    "sample_count": 2
+  },
+  "examples": [
+    {
+      "index": 0,
+      "label": 3827,
+      "eeg_preview": [
+        -115.212,
+        -7.6697,
+        7.5356,
+        -100.8437,
+        1.901,
+        -14.3384,
+        -12.3336,
+        -18.099
+      ],
+      "reference": "\u4f46 \u8fd9 \u5e76 \u6ca1\u6709 \u4f7f \u6211 \u5bf9 \u4ed6\u4eec",
+      "prediction": "\u87d2 \u5440 \u539f\u59cb \u68ee\u6797 \u5440 \u4ed6 \u54ea\u91cc \u77e5\u9053 \u5728 \u90a3\u4e9b \u5de8\u87d2 \u5440 \u6240 \u6709 of the creatures in \u90a3\u4e9b \u5de8\u87d2 \u5440 \u56fd\u738b \u55ef \u4ed6 \u561f\u561f\u56d4\u56d4 \ufffd"
+    },
+    {
+      "index": 1,
+      "label": 2868,
+      "eeg_preview": [
+        96.7389,
+        -23.0428,
+        -46.634,
+        -29.8946,
+        9.3028,
+        10.358,
+        -16.4871,
+        -23.9582
+      ],
+      "reference": "\u9053 \u5982\u679c \u6211 \u547d\u4ee4 \u4e00 \u4e2a",
+      "prediction": "\u5230 \u5341\u5206 \u8352\u8bde \u7684 \u8bdd \u6211 \u518d \u7ed9 \u4f60 \u753b \u4e00 \u6839 \u7ef3\u5b50 \u767d\u5929 \u53ef\u4ee5 \u62f4 \u4f4f \u5b83 \u6211 \u753b \u4e86 \u4e00 \u5f20 \u8fd9 \u5e45 \u753b \u540c \u524d \u51e0 \u5e45 \u4e00\u6837 \u53c8 \u88ab \u62f4"
+    }
+  ]
+}
