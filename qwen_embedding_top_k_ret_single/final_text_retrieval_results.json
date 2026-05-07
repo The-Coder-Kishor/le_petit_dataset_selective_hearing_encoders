@@ -1,0 +1,88 @@
+{
+  "weights_root": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights",
+  "aligned_root": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned",
+  "evaluator": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py",
+  "split": "test",
+  "rows_written": 6,
+  "runs": [
+    {
+      "family": "llada",
+      "strategy": "SI",
+      "checkpoint_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llada\\SI",
+      "checkpoint_file": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llada\\SI\\best_model.pt",
+      "aligned_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned\\llada_8b",
+      "model_name": "GSAI-ML/LLaDA-8B-Base",
+      "status": "failed",
+      "returncode": 1,
+      "stdout_tail": "",
+      "stderr_tail": "Traceback (most recent call last):\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 276, in <module>\n    evaluate_text_retrieval(p.parse_args())\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 87, in evaluate_text_retrieval\n    ds = EEGDecoderDataset(\n        args.aligned_dir,\n    ...<2 lines>...\n        include_text=True,\n    )\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_training\\b2_model.py\", line 52, in __init__\n    subs = subject_list or sorted([d.name for d in root.iterdir()\n                                                   ~~~~~~~~~~~~^^\n  File \"C:\\Python313\\Lib\\pathlib\\_local.py\", line 575, in iterdir\n    with os.scandir(root_dir) as scandir_it:\n         ~~~~~~~~~~^^^^^^^^^^\nFileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llada_8b'",
+      "error": "FileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llada_8b'"
+    },
+    {
+      "family": "llada",
+      "strategy": "IT",
+      "checkpoint_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llada\\IT",
+      "checkpoint_file": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llada\\IT\\best_model.pt",
+      "aligned_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned\\llada_8b",
+      "model_name": "GSAI-ML/LLaDA-8B-Base",
+      "status": "failed",
+      "returncode": 1,
+      "stdout_tail": "",
+      "stderr_tail": "Traceback (most recent call last):\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 276, in <module>\n    evaluate_text_retrieval(p.parse_args())\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 87, in evaluate_text_retrieval\n    ds = EEGDecoderDataset(\n        args.aligned_dir,\n    ...<2 lines>...\n        include_text=True,\n    )\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_training\\b2_model.py\", line 52, in __init__\n    subs = subject_list or sorted([d.name for d in root.iterdir()\n                                                   ~~~~~~~~~~~~^^\n  File \"C:\\Python313\\Lib\\pathlib\\_local.py\", line 575, in iterdir\n    with os.scandir(root_dir) as scandir_it:\n         ~~~~~~~~~~^^^^^^^^^^\nFileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llada_8b'",
+      "error": "FileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llada_8b'"
+    },
+    {
+      "family": "llama",
+      "strategy": "SI",
+      "checkpoint_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llama\\SI",
+      "checkpoint_file": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llama\\SI\\best_model.pt",
+      "aligned_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned\\llama3.2_1b",
+      "model_name": "meta-llama/Llama-3.2-1B",
+      "status": "failed",
+      "returncode": 1,
+      "stdout_tail": "",
+      "stderr_tail": "Traceback (most recent call last):\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 276, in <module>\n    evaluate_text_retrieval(p.parse_args())\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 87, in evaluate_text_retrieval\n    ds = EEGDecoderDataset(\n        args.aligned_dir,\n    ...<2 lines>...\n        include_text=True,\n    )\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_training\\b2_model.py\", line 52, in __init__\n    subs = subject_list or sorted([d.name for d in root.iterdir()\n                                                   ~~~~~~~~~~~~^^\n  File \"C:\\Python313\\Lib\\pathlib\\_local.py\", line 575, in iterdir\n    with os.scandir(root_dir) as scandir_it:\n         ~~~~~~~~~~^^^^^^^^^^\nFileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llama3.2_1b'",
+      "error": "FileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llama3.2_1b'"
+    },
+    {
+      "family": "llama",
+      "strategy": "IT",
+      "checkpoint_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llama\\IT",
+      "checkpoint_file": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\llama\\IT\\best_model.pt",
+      "aligned_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned\\llama3.2_1b",
+      "model_name": "meta-llama/Llama-3.2-1B",
+      "status": "failed",
+      "returncode": 1,
+      "stdout_tail": "",
+      "stderr_tail": "Traceback (most recent call last):\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 276, in <module>\n    evaluate_text_retrieval(p.parse_args())\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 87, in evaluate_text_retrieval\n    ds = EEGDecoderDataset(\n        args.aligned_dir,\n    ...<2 lines>...\n        include_text=True,\n    )\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_training\\b2_model.py\", line 52, in __init__\n    subs = subject_list or sorted([d.name for d in root.iterdir()\n                                                   ~~~~~~~~~~~~^^\n  File \"C:\\Python313\\Lib\\pathlib\\_local.py\", line 575, in iterdir\n    with os.scandir(root_dir) as scandir_it:\n         ~~~~~~~~~~^^^^^^^^^^\nFileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llama3.2_1b'",
+      "error": "FileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\llama3.2_1b'"
+    },
+    {
+      "family": "qwen",
+      "strategy": "SI",
+      "checkpoint_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\qwen\\SI",
+      "checkpoint_file": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\qwen\\SI\\best_model.pt",
+      "aligned_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned\\qwen3_1.7b",
+      "model_name": "Qwen/Qwen3-1.7B",
+      "status": "failed",
+      "returncode": 1,
+      "stdout_tail": "",
+      "stderr_tail": "Traceback (most recent call last):\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 276, in <module>\n    evaluate_text_retrieval(p.parse_args())\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 87, in evaluate_text_retrieval\n    ds = EEGDecoderDataset(\n        args.aligned_dir,\n    ...<2 lines>...\n        include_text=True,\n    )\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_training\\b2_model.py\", line 52, in __init__\n    subs = subject_list or sorted([d.name for d in root.iterdir()\n                                                   ~~~~~~~~~~~~^^\n  File \"C:\\Python313\\Lib\\pathlib\\_local.py\", line 575, in iterdir\n    with os.scandir(root_dir) as scandir_it:\n         ~~~~~~~~~~^^^^^^^^^^\nFileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\qwen3_1.7b'",
+      "error": "FileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\qwen3_1.7b'"
+    },
+    {
+      "family": "qwen",
+      "strategy": "IT",
+      "checkpoint_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\qwen\\IT",
+      "checkpoint_file": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_weights\\qwen_llama_weights\\qwen\\IT\\best_model.pt",
+      "aligned_dir": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\aligned\\qwen3_1.7b",
+      "model_name": "Qwen/Qwen3-1.7B",
+      "status": "failed",
+      "returncode": 1,
+      "stdout_tail": "",
+      "stderr_tail": "Traceback (most recent call last):\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 276, in <module>\n    evaluate_text_retrieval(p.parse_args())\n    ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\qwen_llama_training\\b2_text_retrieval_evaluate.py\", line 87, in evaluate_text_retrieval\n    ds = EEGDecoderDataset(\n        args.aligned_dir,\n    ...<2 lines>...\n        include_text=True,\n    )\n  File \"C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_llama_training\\b2_model.py\", line 52, in __init__\n    subs = subject_list or sorted([d.name for d in root.iterdir()\n                                                   ~~~~~~~~~~~~^^\n  File \"C:\\Python313\\Lib\\pathlib\\_local.py\", line 575, in iterdir\n    with os.scandir(root_dir) as scandir_it:\n         ~~~~~~~~~~^^^^^^^^^^\nFileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\qwen3_1.7b'",
+      "error": "FileNotFoundError: [WinError 3] The system cannot find the path specified: 'C:\\\\Users\\\\Rohit\\\\Downloads\\\\csai\\\\Team-4\\\\aligned\\\\qwen3_1.7b'"
+    }
+  ],
+  "final_csv": "C:\\Users\\Rohit\\Downloads\\csai\\Team-4\\qwen_embedding_top_k_ret_single\\final_text_retrieval_results.csv"
+}
