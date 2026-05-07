@@ -1,0 +1,24 @@
+{
+  "checkpoint": "/home/adithya.kishor/qwen_llama_weights/qwen/LoRA/best_model.pt",
+  "strategy": "LoRA",
+  "model_name": "Qwen/Qwen3-1.7B",
+  "n_samples": 100,
+  "retrieval_metrics": {
+    "top1": 0.01,
+    "top5": 0.04,
+    "top10": 0.11,
+    "top50": 0.49,
+    "mrr": 0.05238393306732178
+  },
+  "cuda_devices": 8,
+  "max_memory": {
+    "0": "14GiB",
+    "1": "14GiB",
+    "2": "14GiB",
+    "3": "14GiB",
+    "4": "14GiB",
+    "5": "14GiB",
+    "6": "14GiB",
+    "7": "14GiB"
+  }
+}

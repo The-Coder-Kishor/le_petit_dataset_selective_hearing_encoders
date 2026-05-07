@@ -1,0 +1,12 @@
+{
+  "checkpoint": "/home/adithya.kishor/qwen_llama_weights/qwen/SI/best_model.pt",
+  "model_name": "Qwen/Qwen3-1.7B",
+  "n_samples": 100,
+  "retrieval_metrics": {
+    "top1": 0.02,
+    "top5": 0.06,
+    "top10": 0.11,
+    "top50": 0.47,
+    "mrr": 0.07903493881225586
+  }
+}

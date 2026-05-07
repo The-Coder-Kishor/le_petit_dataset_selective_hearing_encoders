@@ -8,24 +8,24 @@
   "subjects": null,
   "n": 100,
   "retrieval": {
-    "top1": 0.0,
-    "top5": 0.0,
-    "top10": 0.0,
-    "top50": 0.015625,
-    "mrr": 0.000544
+    "top1": 0.02,
+    "top5": 0.05,
+    "top10": 0.09,
+    "top50": 0.11,
+    "mrr": 0.02
   },
   "retrieval_report": {
-    "r@1": 0.0,
-    "r@5": 0.0,
-    "r@10": 0.0,
-    "r@50": 0.015625,
-    "mrr": 0.000544
+    "r@1": 0.02,
+    "r@5": 0.05,
+    "r@10": 0.09,
+    "r@50": 0.11,
+    "mrr": 0.02
   },
   "text_metrics": {
-    "rouge1": 0.0,
-    "rouge2": 0.0,
-    "rougeL": 0.0,
-    "rougeLsum": 0.0,
+    "rouge1": 0.011,
+    "rouge2": 0.003,
+    "rougeL": 0.009,
+    "rougeLsum": 0.009,
     "sacrebleu": 0.161159,
     "exact_match": 0.0,
     "token_f1": 0.068583,

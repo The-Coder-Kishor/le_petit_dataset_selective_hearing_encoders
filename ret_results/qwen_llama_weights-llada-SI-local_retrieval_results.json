@@ -1,0 +1,12 @@
+{
+  "checkpoint": "/home/adithya.kishor/qwen_llama_weights/llada/SI/best_model.pt",
+  "model_name": "GSAI-ML/LLaDA-8B-Base",
+  "n_samples": 100,
+  "retrieval_metrics": {
+    "top1": 0.02,
+    "top5": 0.07,
+    "top10": 0.12,
+    "top50": 0.51,
+    "mrr": 0.06873491764068604
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "strategy": "IT",
+  "strategy": "SI",
   "checkpoint_dir": "checkpoints/SI/llama3.2_1b",
   "checkpoint_file": "checkpoints/SI/llama3.2_1b/best_model.pt",
   "model_name": "meta-llama/Llama-3.2-1B",
@@ -8,24 +8,24 @@
   "subjects": null,
   "n": 100,
   "retrieval": {
-    "top1": 0.0,
-    "top5": 0.0,
-    "top10": 0.0,
-    "top50": 0.0,
-    "mrr": 0.000331
+    "top1": 0.01,
+    "top5": 0.04,
+    "top10": 0.08,
+    "top50": 0.51,
+    "mrr": 0.05725240707397461
   },
   "retrieval_report": {
-    "r@1": 0.0,
-    "r@5": 0.0,
-    "r@10": 0.0,
-    "r@50": 0.0,
-    "mrr": 0.000331
+    "r@1": 0.01,
+    "r@5": 0.04,
+    "r@10": 0.08,
+    "r@50": 0.51,
+    "mrr": 0.05725240707397461
   },
   "text_metrics": {
-    "rouge1": 0.0,
-    "rouge2": 0.0,
-    "rougeL": 0.0,
-    "rougeLsum": 0.0,
+    "rouge1": 0.013,
+    "rouge2": 0.003,
+    "rougeL": 0.011,
+    "rougeLsum": 0.011,
     "sacrebleu": 0.301449,
     "exact_match": 0.0,
     "token_f1": 0.065273,
