@@ -152,6 +152,9 @@ The decoder evaluation produces the following metrics:
    - LLADA: N/A (fixed metrics)
    - Qwen/Llama: `--skip_loss 1 --compute_meteor 0 --compute_embedding_cosine 0`
 
+## LitCoder like interface
+after all the evals are run and they are moved to the evals folder like in this repo. On opening the index.html you can see the results in a LitCoder like web ui.
+
 ## Directory Structure
 
 - **preproc/**: EEG preprocessing scripts

@@ -2,6 +2,7 @@
 
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
+\usepackage{CJKutf8}
 \usepackage{lmodern}
 \usepackage{microtype}
 \usepackage{geometry}
@@ -54,7 +55,7 @@
 \thispagestyle{empty}
 
 \begin{abstract}
-This report documents the model design and training methodology for EEG-to-text decoding on the \textit{Le Petit Prince} dataset (OpenNeuro \texttt{ds003643} v1.0.2). The approach uses \textbf{prefix conditioning}: each EEG window is mapped to a short sequence of continuous embeddings that is prepended to a causal transformer language model (LLM), enabling EEG-conditioned text generation. We describe (i) the data representations produced by the pipeline (EEG windows, transcript segments, alignment labels), (ii) the EEG-to-prefix architecture, and (iii) three training regimes—\textbf{Straight Inference (SI)}, \textbf{Instruction Tuning (IT)}, and \textbf{LoRA/QLoRA}. We then summarize why large-backbone training (LLaDA-8B) requires additional engineering (conservative alignment, micro-batching, quantization, and compatibility patches) compared to 1--2B backbones (Qwen/Llama).
+This report documents the model design and training methodology for EEG-to-text decoding on the \textit{Le Petit Prince} dataset (OpenNeuro \texttt{ds005345}). The approach uses \textbf{prefix conditioning}: each EEG window is mapped to a short sequence of continuous embeddings that is prepended to a causal transformer language model (LLM), enabling EEG-conditioned text generation. We describe (i) the data representations produced by the pipeline (EEG windows, transcript segments, alignment labels), (ii) the EEG-to-prefix architecture, and (iii) three training regimes—\textbf{Straight Inference (SI)}, \textbf{Instruction Tuning (IT)}, and \textbf{LoRA/QLoRA}. We then summarize why large-backbone training (LLaDA-8B) requires additional engineering (conservative alignment, micro-batching, quantization, and compatibility patches) compared to 1--2B backbones (Qwen/Llama).
 \end{abstract}
 
 \clearpage
@@ -78,7 +79,7 @@ We study \textbf{EEG-conditioned language decoding}. Given a window of EEG recor
 \subsection{Dataset}
 The task uses \textbf{Le Petit Prince} EEG dataset hosted on OpenNeuro:
 \begin{itemize}[leftmargin=*]
-  \item OpenNeuro dataset: \href{https://openneuro.org/datasets/ds003643/versions/1.0.2}{\texttt{ds003643} v1.0.2}
+  \item OpenNeuro dataset: \href{https://openneuro.org/datasets/ds005345}{\texttt{ds005345}}
 \end{itemize}
 
 \subsection{Local layout assumption}
@@ -121,6 +122,15 @@ The OpenNeuro release provides the physiological recordings and stimulus/run str
   \item \textbf{What it represents}: cleaned/standardized EEG epochs or continuous recordings in an analysis-friendly format.
   \item \textbf{Where it is used}: input to \texttt{b2\_eeg\_feature\_extractor.py} (Step 1 in the runners).
   \item \textbf{Why it exists}: separates domain-specific EEG cleaning from the modeling code, and makes feature extraction reproducible and fast.
+\end{itemize}
+
+\subsubsection{Preprocessing procedures used and tried}
+\label{sec:preproc-details}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Provided preprocessed data}: the pipeline accepts an existing checkout under \path{preprocessed_data/sub-XX/} containing \path{.fif} files. Runners (e.g., \texttt{run\_b2\_pipeline\_qwen\_llama.sh} and \texttt{run\_b2\_pipeline\_llada\_subset.sh}) default to this path and will skip subjects if \path{.fif} files are missing.
+  \item \textbf{Local preprocessing (scripted)}: we experimented with the repository's own preprocessing scripts: \path{preproc/preproc_eeg.py} (MNE + PrepPipeline + ICA, filtering at 0.1--39 Hz, bad-channel detection/interpolation) and \path{llada_training/preproc_all.py} (batch orchestration that writes into \path{preprocessed_data/}). These scripts produce the \path{.fif} artifacts consumed by the feature extractor.
+  \item \textbf{Feature extraction}: the feature step (\path{b2\_eeg\_feature\_extractor.py}) windows the \path{.fif} epochs (2.0s window, 0.5s step), standardizes, and either (a) flattens + PCA to \(D_{\mathrm{eeg}}=128\) (default) or (b) computes bandpower features across canonical bands. The pipeline supports using the externally-provided preprocessed files verbatim or regenerating them from raw BIDS via the local preproc scripts.
+  \item \textbf{Why we tried both}: using the provided preprocessed data speeds experimentation and ensures consistent channel montages across subjects; re-running preprocessing allowed us to experiment with ICA parameters, bandpower vs. PCA, and to debug subject-level failures reported by the runners.
 \end{itemize}
 
 \subsubsection{Window-level EEG features (\texttt{features/})}
@@ -231,6 +241,15 @@ f_{\theta}:\mathbb{R}^{D_{\mathrm{eeg}}}\rightarrow\mathbb{R}^{P\cdot D_{\mathrm
 \]
 Default \(P=8\). Regularization (dropout) is used to reduce overfitting.
 
+\subsection{Decoder model details}
+\label{sec:decoder-details}
+The repo implements two closely related decoder components (both in \texttt{b2\_model.py}):
+\begin{itemize}[leftmargin=*]
+  \item \textbf{EEGProjector}: an MLP that maps \(\mathbf{z}\in\mathbb{R}^{D_{\mathrm{eeg}}}\) to a single LLM-hidden-size vector (used in some retrieval/contrastive experiments and as an ablation). Default instantiation in code: hidden width 512, 3 layers, dropout 0.2.
+  \item \textbf{EEGPrefixDecoder}: the main prefix MLP that maps EEG features to \(P\) contiguous LM embeddings (shape \(P\times D_{\mathrm{lm}}\)). Default: prefix length \(P=8\), MLP hidden width 512, 3 layers, dropout 0.1. The decoder outputs are reshaped to match the backbone input-embedding dimension and prepended as \texttt{inputs\_embeds} to the causal LM.
+\end{itemize}
+The concrete class definitions and default hyperparameters are in \path{qwen\_llama\_training/b2\_model.py} and mirror the parameters used by the training scripts. Loss computation is implemented in \texttt{decoder\_lm\_loss} which tokenizes the target texts, concatenates the prefix embeddings, and masks prefix positions (label=-100) so the LM learns via downstream token supervision.
+
 \subsection{Conditioning and loss}
 Let \(\mathbf{E}_{\mathrm{tok}}\in\mathbb{R}^{T\times D_{\mathrm{lm}}}\) be token embeddings and \(\mathbf{E}_{\mathrm{prefix}}\in\mathbb{R}^{P\times D_{\mathrm{lm}}}\) the EEG prefix. The LLM input embeddings are concatenated:
 \[
@@ -314,6 +333,16 @@ All regimes optimize EEG-conditioned next-token prediction on aligned transcript
   \item \textbf{Trainable}: EEG-to-prefix module + LoRA adapters (base frozen).
   \item \textbf{Why}: adds controlled capacity with far lower memory than IT.
   \item \textbf{QLoRA}: quantizes base weights (e.g., 4-bit) to make large backbones feasible.
+\end{itemize}
+
+\subsection{Train / Val / Test split and data used for IT and LoRA}
+\label{sec:data-splits}
+Training datasets are constructed by concatenating per-subject aligned windows (the outputs of \path{b2\_transcript\_aligner.py}) and deterministically splitting the global pool:
+\begin{itemize}[leftmargin=*]
+  \item The dataset class \texttt{EEGDecoderDataset} (\path{b2\_model.py}) concatenates all valid window examples across subjects, shuffles with a fixed seed, and allocates: \(\text{val}=15\%\) and \(\text{test}=15\%\) of the total examples (both computed from the same \texttt{val\_frac} parameter), with the remainder used for training.
+  \item This split is global (across subjects) and deterministic given the seed; it is not a per-subject holdout unless the runner restricts \texttt{subject\_list} explicitly.
+  \item \textbf{Data used for IT and LoRA}: both IT and LoRA use the same aligned window→segment examples as SI; the difference is which model parameters are trainable. For IT/LoRA the training texts come from the segments identified by \path{aligned/.../segments.json} and the labels from \path{labels.npy}. Example input/target pairs (from the evaluation artifacts) show short Mandarin transcript segments (average reference length ~5.3 tokens) paired with 2.0s EEG windows.
+  \item \textbf{Example}: one test example (Qwen SI eval) has reference text \begin{CJK*}{UTF8}{gbsn}但 这 并 没有 使 我 对 他们\end{CJK*} and an EEG preview vector of length 8 (shown in the eval JSON examples). These examples illustrate the short-segment, high-overlap regime the models must learn to map from noisy EEG embeddings into LM-conditioned generation.
 \end{itemize}
 
 \section{Model-Specific Pipeline Adaptations}
@@ -449,6 +478,41 @@ We evaluate EEG-conditioned generation by producing text from EEG-conditioned pr
 When using embedding-style variants, we evaluate ranking quality with top-$k$ accuracy and MRR.
 
 \section{Appendix: Reproducibility Command Templates}
+
+\section{Results Summary}
+\label{sec:results-summary}
+The evaluation artifacts in \path{evals/} record retrieval and text metrics for each backbone and strategy. Key numbers (test split unless noted) are:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Qwen/Qwen3-1.7B}
+    \begin{itemize}
+      \item SI — MRR: 0.079, SacreBLEU: 0.185, ROUGE-1: 0.012
+      \item IT — MRR: 0.052, SacreBLEU: 0.423, ROUGE-1: 0.017
+      \item LoRA — MRR: 0.052, SacreBLEU: 0.380, ROUGE-1: 0.015
+    \end{itemize}
+  \item \textbf{Llama-3.2-1B}
+    \begin{itemize}
+      \item SI — MRR: 0.057, SacreBLEU: 0.301, ROUGE-1: 0.013
+      \item IT — MRR: 0.049, SacreBLEU: 0.155, ROUGE-1: 0.012
+      \item LoRA — MRR: 0.020, SacreBLEU: 0.161, ROUGE-1: 0.011
+    \end{itemize}
+  \item \textbf{LLaDA-8B-Base}
+    \begin{itemize}
+      \item SI — MRR: 0.021 (test, n=6474), retrieval R@50: 0.18
+      \item IT — MRR: 0.018 (test, n=2158), retrieval R@50: 0.17
+      \item LoRA — (not present in evals/ or failed in some runs)
+    \end{itemize}
+\end{itemize}
+
+\subsection{Interpretation and notes from model-analysis (conversation)}
+We incorporated discussion points from an external model-analysis conversation (Claude) that explain the observed pattern of results:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{SI preserves pre-trained embedding geometry}: SI keeps the backbone frozen and therefore preserves the LM's pre-trained semantic/embedding geometry, which helps retrieval-style metrics (MRR).
+  \item \textbf{IT and LoRA can improve surface fluency but harm MRR}: fine-tuning (IT) and low-rank adapter updates (LoRA) optimize generation objectives and can distort internal representation distances, improving BLEU/ROUGE but reducing MRR — matching our experiments where Qwen IT had higher BLEU/ROUGE but lower MRR than SI.
+  \item \textbf{Backbone differences matter}: Qwen showed stronger semantic retrieval (higher MRR) than Llama at comparable scale, likely due to pretraining differences and tokenizer/embedding behavior.
+  \item \textbf{LLaDA poor MRR explained}: LLaDA's generative mechanism (reported as diffusion/bidirectional-style in the external analysis) makes single-token retrieval harder; it yields very low MRR across strategies, consistent with our numeric results.
+  \item \textbf{Practical takeaway}: combining SI for retrieval/analysis with a separately fine-tuned generation head (two-stage pipeline) can preserve embedding geometry while obtaining fluent outputs.
+\end{itemize}
+
 
 \subsection{Qwen + Llama runner}
 \begin{verbatim}
